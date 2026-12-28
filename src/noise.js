@@ -67,6 +67,64 @@ export function ridged2(x, y, octaves = 3, seed = 0, lacunarity = 2.1, gain = 0.
 // Signed fBm in [-1, 1], convenient for displacement.
 export const sfbm2 = (x, y, octaves = 4, seed = 0) => fbm2(x, y, octaves, seed) * 2 - 1;
 
+// ---------------------------------------------------------------------------
+// Tileable noise: the lattice wraps at the period, so textures built from it
+// repeat without a visible seam.
+// ---------------------------------------------------------------------------
+
+const wrapIndex = (i, period) => ((i % period) + period) % period;
+
+export function valueNoiseTileable(x, y, periodX, periodY, seed = 0) {
+  const ix = Math.floor(x);
+  const iy = Math.floor(y);
+  const fx = x - ix;
+  const fy = y - iy;
+  const ux = fx * fx * fx * (fx * (fx * 6 - 15) + 10);
+  const uy = fy * fy * fy * (fy * (fy * 6 - 15) + 10);
+  const x0 = wrapIndex(ix, periodX);
+  const x1 = wrapIndex(ix + 1, periodX);
+  const y0 = wrapIndex(iy, periodY);
+  const y1 = wrapIndex(iy + 1, periodY);
+  const a = hashInt(x0, y0, seed);
+  const b = hashInt(x1, y0, seed);
+  const c = hashInt(x0, y1, seed);
+  const d = hashInt(x1, y1, seed);
+  return a + (b - a) * ux + (c - a) * uy + (a - b - c + d) * ux * uy;
+}
+
+// Tileable fBm on a unit square (u, v in [0, 1)); octave frequencies double.
+export function fbmTileable(u, v, baseFreq = 8, octaves = 4, seed = 0, gain = 0.5) {
+  let amp = 0.5;
+  let freq = baseFreq;
+  let sum = 0;
+  let norm = 0;
+  for (let i = 0; i < octaves; i++) {
+    sum += amp * valueNoiseTileable(u * freq, v * freq, freq, freq, seed + i * 131);
+    norm += amp;
+    amp *= gain;
+    freq *= 2;
+  }
+  return sum / norm;
+}
+
+// Tileable ridged noise on a unit square (u, v in [0, 1)).
+export function ridgedTileable(u, v, baseFreq = 8, octaves = 3, seed = 0, gain = 0.5) {
+  let amp = 0.5;
+  let freq = baseFreq;
+  let sum = 0;
+  let norm = 0;
+  let prev = 1;
+  for (let i = 0; i < octaves; i++) {
+    const n = 1 - Math.abs(valueNoiseTileable(u * freq, v * freq, freq, freq, seed + i * 197) * 2 - 1);
+    sum += amp * n * prev;
+    norm += amp;
+    prev = clamp01(n * 1.15);
+    amp *= gain;
+    freq *= 2;
+  }
+  return sum / norm;
+}
+
 // GLSL version for the ocean shader (value noise + 3-octave fBm).
 export const GLSL_NOISE = /* glsl */ `
   float hash21(vec2 p) {

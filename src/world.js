@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { clamp, lerp, smoothstep, mulberry32, randRange, pick, makeCanvas } from './utils.js';
 import { fbm2, sfbm2, ridged2, GLSL_NOISE } from './noise.js';
+import { createGroundNormalMap, createRockNormalMap, createWaterNormalMap } from './normalMaps.js';
 import { COLLISION_GROUPS } from './groups.js';
 import { ROAD_HALF, ROAD_WIDTH } from './track.js';
 
@@ -146,6 +147,7 @@ const OCEAN_FRAGMENT = /* glsl */ `
   uniform vec3 uHorizon;
   uniform vec3 uSkyMid;
   uniform float uTime;
+  uniform sampler2D uNormalMap;
   varying vec3 vWorldPos;
   varying vec3 vNormalW;
   ${GLSL_NOISE}
@@ -157,12 +159,18 @@ const OCEAN_FRAGMENT = /* glsl */ `
     // Noise fields drive the fine ripples, the shore wash and the whitecaps.
     float nA = fbm2(ruv * 0.085 + vec2(uTime * 0.11, uTime * 0.04));
     float nB = fbm2(ruv * 0.21 + vec2(-uTime * 0.16, uTime * 0.07) + 7.3);
+    // Tiled procedural normal map, scrolled at two scales, adds crisp wavelets.
+    vec2 nUv1 = ruv * 0.045 + vec2(uTime * 0.013, uTime * 0.006);
+    vec2 nUv2 = ruv * 0.105 + vec2(-uTime * 0.021, uTime * 0.012) + vec2(0.37, 0.61);
+    vec3 nm1 = texture2D(uNormalMap, nUv1).xyz * 2.0 - 1.0;
+    vec3 nm2 = texture2D(uNormalMap, nUv2).xyz * 2.0 - 1.0;
+    N.xz += (nm1.xy + nm2.xy * 0.65) * 0.34;
     // Fine ripples break up the reflections without extra geometry.
     N.xz += vec2(
       sin(ruv.x * 0.31 + ruv.y * 0.12 + uTime * 1.8),
       cos(ruv.y * 0.34 - ruv.x * 0.1 - uTime * 1.4)
     ) * 0.055;
-    N.xz += (vec2(nA, nB) - 0.5) * 0.2;
+    N.xz += (vec2(nA, nB) - 0.5) * 0.1;
     N.xz += vec2(
       sin(ruv.x * 0.85 - uTime * 2.3),
       cos(ruv.y * 0.92 + uTime * 2.0)
@@ -397,6 +405,7 @@ function buildOcean(scene) {
   const mat = new THREE.ShaderMaterial({
     uniforms: {
       uTime: { value: 0 },
+      uNormalMap: { value: createWaterNormalMap() },
       uSunDir: { value: SUN_DIR.clone() },
       uSunColor: { value: new THREE.Color(0xffb672) },
       uDeep: { value: new THREE.Color(0x0c3348) },
@@ -421,6 +430,7 @@ function buildIsland(scene) {
   const rings = 24;
   const positions = [];
   const colors = [];
+  const uvs = [];
   const indices = [];
 
   const grassA = new THREE.Color(0x7d9a55);
@@ -444,6 +454,8 @@ function buildIsland(scene) {
       const duneFade = smoothstep(238, 282, rad) * smoothstep(0.66, 0.84, t) * (1 - smoothstep(0.9, 0.965, t));
       if (duneFade > 0) y += duneFade * (0.12 + 0.8 * Math.pow(fbm2(x * 0.028, z * 0.028, 4, 73), 1.6));
       positions.push(x, y, z);
+      // World-space UVs for the tiled ground normal map (one tile about 9 m).
+      uvs.push(x * 0.11, z * 0.11);
 
       // Layered noise: broad grass tone, fine mottling and dry summer patches.
       const big = fbm2(x * 0.013, z * 0.013, 4, 11);
@@ -488,6 +500,7 @@ function buildIsland(scene) {
   const geo = new THREE.BufferGeometry();
   geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
   geo.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
+  geo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
   geo.setIndex(indices);
   geo.computeVertexNormals();
   const mat = new THREE.MeshStandardMaterial({
@@ -495,6 +508,8 @@ function buildIsland(scene) {
     roughness: 0.96,
     metalness: 0.0,
     envMapIntensity: 0.15,
+    normalMap: createGroundNormalMap(),
+    normalScale: new THREE.Vector2(0.36, 0.36),
   });
   const mesh = new THREE.Mesh(geo, mat);
   mesh.receiveShadow = true;
@@ -1119,7 +1134,13 @@ function buildTreesAndRocks(scene, world, RAPIER, fixed, track, occupied, villag
   }
   const rockMesh = new THREE.InstancedMesh(
     rockGeo,
-    new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.94, flatShading: true }),
+    new THREE.MeshStandardMaterial({
+      color: 0xffffff,
+      roughness: 0.94,
+      flatShading: true,
+      normalMap: createRockNormalMap(),
+      normalScale: new THREE.Vector2(0.7, 0.7),
+    }),
     rockCount
   );
   rockMesh.castShadow = true;

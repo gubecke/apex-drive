@@ -14,6 +14,7 @@ It runs on PC and mobile.
 - **Garage:** 3 cars (Falcon GT, Vortex RS, Bandit 427) and 5 paints for each car.
 - **Sunset island track:** start gantry, grandstands, village, mountains, sea, minimap, 4 camera views.
 - **Procedural noise:** layered value noise, fBm and ridged noise shape the grass and sand colours, coastal dunes, shoreline, mountain ridges, boulders, shrubs, ocean ripples, shore foam and sky clouds.
+- **Normal maps:** seamless normal maps are generated at startup from tileable noise. They add surface bumps to the asphalt, the grass and sand, the boulders, and two scrolling layers of wavelets on the ocean.
 - **PC and mobile:** keyboard controls on PC, on-screen pedals and steering on touch screens, responsive layout in landscape and portrait.
 - **Synthesized sound:** engine, tyres, wind, gate beeps and collisions, made with the Web Audio API.
 - **Saved progress:** best lap time for each car and your settings are kept in the browser.
@@ -60,6 +61,7 @@ src/carSpecs.js   car specifications and medal targets
 src/track.js      track path, gates, kerbs, start gantry
 src/world.js      island terrain, sea, sky, village, lighting
 src/noise.js      procedural value noise, fBm and ridged noise (JS and GLSL)
+src/normalMaps.js seamless normal maps built from tileable noise
 src/fx.js         tyre smoke, dust, skid marks, sparks
 src/audio.js      Web Audio synthesized sound
 src/styles.css    interface styles for desktop, mobile landscape and portrait
