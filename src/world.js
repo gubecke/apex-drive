@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { clamp, lerp, smoothstep, mulberry32, randRange, pick, makeCanvas } from './utils.js';
+import { fbm2, sfbm2, ridged2, GLSL_NOISE } from './noise.js';
 import { COLLISION_GROUPS } from './groups.js';
 import { ROAD_HALF, ROAD_WIDTH } from './track.js';
 
@@ -147,16 +148,21 @@ const OCEAN_FRAGMENT = /* glsl */ `
   uniform float uTime;
   varying vec3 vWorldPos;
   varying vec3 vNormalW;
+  ${GLSL_NOISE}
 
   void main() {
     vec3 N = normalize(vNormalW);
     vec3 V = normalize(cameraPosition - vWorldPos);
     vec2 ruv = vWorldPos.xz;
+    // Noise fields drive the fine ripples, the shore wash and the whitecaps.
+    float nA = fbm2(ruv * 0.085 + vec2(uTime * 0.11, uTime * 0.04));
+    float nB = fbm2(ruv * 0.21 + vec2(-uTime * 0.16, uTime * 0.07) + 7.3);
     // Fine ripples break up the reflections without extra geometry.
     N.xz += vec2(
       sin(ruv.x * 0.31 + ruv.y * 0.12 + uTime * 1.8),
       cos(ruv.y * 0.34 - ruv.x * 0.1 - uTime * 1.4)
     ) * 0.055;
+    N.xz += (vec2(nA, nB) - 0.5) * 0.2;
     N.xz += vec2(
       sin(ruv.x * 0.85 - uTime * 2.3),
       cos(ruv.y * 0.92 + uTime * 2.0)
@@ -165,7 +171,8 @@ const OCEAN_FRAGMENT = /* glsl */ `
 
     float fres = pow(1.0 - clamp(dot(N, V), 0.0, 1.0), 4.0);
     vec2 rel = vWorldPos.xz - vec2(0.0, 38.0);
-    float shore = smoothstep(440.0, 235.0, length(rel));
+    float relLen = length(rel);
+    float shore = smoothstep(440.0, 235.0, relLen);
     vec3 water = mix(uDeep, uShallow, shore * 0.62 + 0.12 * N.x);
 
     vec3 R = reflect(-V, N);
@@ -177,6 +184,15 @@ const OCEAN_FRAGMENT = /* glsl */ `
     float glint = pow(align, 150.0);
     float glow = pow(align, 10.0);
     col += uSunColor * (glint * 2.4 + glow * 0.2);
+
+    // Procedural shore wash: noise foam lines that roll toward the beach.
+    float ang = atan(rel.y, rel.x);
+    float wash = smoothstep(0.34, 0.48, shore) * (1.0 - smoothstep(0.58, 0.78, shore));
+    float waves = fbm2(vec2(ang * 7.0 + 2.0, shore * 46.0 - uTime * 0.5));
+    float lace = smoothstep(0.5, 0.72, waves + 0.08 * sin(uTime * 0.8 + ang * 11.0)) * wash;
+    // Sparse whitecaps where both noise fields crest together.
+    float caps = smoothstep(0.74, 0.9, nA) * smoothstep(0.66, 0.86, nB);
+    col = mix(col, vec3(1.0, 0.88, 0.78), clamp(lace * 0.5 + caps * 0.22, 0.0, 1.0));
 
     float dist = length(vWorldPos.xz - cameraPosition.xz);
     col = mix(col, uHorizon, smoothstep(230.0, 1100.0, dist) * 0.95);
@@ -422,23 +438,37 @@ function buildIsland(scene) {
       const rad = cr * t;
       const x = center.x + Math.sin(theta) * rad;
       const z = center.z + Math.cos(theta) * rad;
-      const y = islandHeight(t);
+      let y = islandHeight(t);
+      // Rolling sand dunes on the outer coast. The fade starts outside the
+      // area where the car can drive, so the physics floor stays flat.
+      const duneFade = smoothstep(238, 282, rad) * smoothstep(0.66, 0.84, t) * (1 - smoothstep(0.9, 0.965, t));
+      if (duneFade > 0) y += duneFade * (0.12 + 0.8 * Math.pow(fbm2(x * 0.028, z * 0.028, 4, 73), 1.6));
       positions.push(x, y, z);
 
-      const n1 = 0.5 + 0.5 * Math.sin(x * 0.045 + 1.3) * Math.cos(z * 0.052 - 0.7);
-      const n2 = 0.5 + 0.5 * Math.sin((x + z) * 0.028 + 3.1);
-      const g = grassA.clone().lerp(grassB, clamp(n1 * 0.85, 0, 1)).lerp(grassC, clamp(n2 * 0.6, 0, 1));
-      // A few warm, dry patches around the circuit.
-      const dry = smoothstep(0.72, 0.9, 0.5 + 0.5 * Math.sin(x * 0.021 - 0.5) * Math.sin(z * 0.03 + 1.2));
-      g.lerp(new THREE.Color(0xb3a65e), dry * 0.4);
+      // Layered noise: broad grass tone, fine mottling and dry summer patches.
+      const big = fbm2(x * 0.013, z * 0.013, 4, 11);
+      const mid = fbm2(x * 0.047 + 9.2, z * 0.047 - 3.4, 3, 37);
+      const fine = fbm2(x * 0.16, z * 0.16, 2, 53);
+      const tone = clamp(big * 0.72 + mid * 0.28, 0, 1);
+      const g = grassC.clone().lerp(grassA, smoothstep(0.34, 0.56, tone)).lerp(grassB, smoothstep(0.52, 0.78, tone));
+      g.offsetHSL(0.008 * (fine - 0.5), 0.02 * (mid - 0.5), 0.085 * (fine - 0.5));
+      const dryN = fbm2(x * 0.021 + 5.1, z * 0.031 + 1.2, 3, 91);
+      const dry = smoothstep(0.56, 0.72, dryN);
+      g.lerp(new THREE.Color(0xb3a65e), dry * 0.55);
 
+      // Noise-perturbed shoreline: sand and wet sand creep in and out along
+      // the coast, and a ripple pattern marks the beach.
+      const shoreN = (fbm2(theta * 1.9 + 4.2, z * 0.008 + theta * 0.6, 3, 67) - 0.5) * 0.032;
+      const tS = t + shoreN;
       let col = g;
-      const toSand = smoothstep(0.8, 0.895, t);
+      const toSand = smoothstep(0.8, 0.895, tS);
       if (toSand > 0) {
         col = g.clone().lerp(sand, toSand);
-        const wet = smoothstep(0.9, 0.955, t);
+        const ripple = 0.5 + 0.5 * Math.sin(fbm2(x * 0.06, z * 0.06, 2, 41) * 28 + x * 0.12);
+        col.lerp(new THREE.Color(0xd9b073), toSand * ripple * 0.22);
+        const wet = smoothstep(0.9, 0.955, tS);
         col.lerp(wetSand, wet * 0.8);
-        const rocky = smoothstep(0.965, 1.0, t);
+        const rocky = smoothstep(0.965, 1.0, tS);
         col.lerp(rock, rocky * 0.75);
       }
       colors.push(col.r, col.g, col.b);
@@ -530,27 +560,41 @@ function buildMountains(scene) {
     [284, 700, 130],
     [308, 840, 165],
   ];
-  for (const [angleDeg, radius, size] of peaks) {
+  for (let pi = 0; pi < peaks.length; pi++) {
+    const [angleDeg, radius, size] = peaks[pi];
     const a = (angleDeg * Math.PI) / 180;
     const x = ISLAND_CENTER.x + Math.sin(a) * radius;
     const z = ISLAND_CENTER.z + Math.cos(a) * radius;
     const height = size * (0.9 + rand() * 0.25);
     const rad = size * (0.9 + rand() * 0.18);
-    const geo = new THREE.ConeGeometry(rad, height, 11, 5, false);
+    const geo = new THREE.ConeGeometry(rad, height, 16, 8, false);
     const pos = geo.attributes.position;
     const seed = rand() * 10;
     const colors = [];
+    const ridgeLight = new THREE.Color(0xc9838f);
+    const valley = new THREE.Color(0x2c2a57);
     for (let i = 0; i < pos.count; i++) {
       const px = pos.getX(i);
       const py = pos.getY(i);
       const pz = pos.getZ(i);
       const ang = Math.atan2(pz, px);
-      const k = 1 + 0.2 * Math.sin(ang * 3 + seed) + 0.1 * Math.sin(ang * 7 + seed * 2.1);
       const yNorm = clamp((py + height / 2) / height, 0, 1);
-      pos.setX(i, px * k * (0.7 + yNorm * 0.3));
-      pos.setZ(i, pz * k * (0.7 + yNorm * 0.3));
-      pos.setY(i, py + Math.sin(ang * 4 + seed) * height * 0.035 * (1 - yNorm));
-      const c = baseLow.clone().lerp(baseHigh, clamp(yNorm * 1.15, 0, 1));
+      // Noise-driven buttresses, ridges and creases replace the smooth cone.
+      const nx = Math.cos(ang) * 1.35 + seed;
+      const nz = Math.sin(ang) * 1.35 + seed * 0.7;
+      const buttress = fbm2(nx, nz, 3, 101 + pi) - 0.5;
+      const ridge = ridged2(nx * 1.7 + yNorm * 1.2, nz * 1.7 - yNorm * 0.8, 3, 211 + pi);
+      const k = 1 + buttress * 0.46 + (ridge - 0.55) * 0.24 * (1 - yNorm * 0.5);
+      const radial = k * (0.7 + yNorm * 0.3);
+      pos.setX(i, px * radial);
+      pos.setZ(i, pz * radial);
+      const crease = fbm2(ang * 2.3 + seed * 2.0, yNorm * 3.1 + seed, 3, 307 + pi) - 0.5;
+      pos.setY(i, py + crease * height * 0.085 * (1 - yNorm * 0.4) + (ridged2(nx, nz, 2, 401 + pi) - 0.5) * height * 0.06);
+      // Rock strata: warm lit ridges, dark creases and noisy snow lines.
+      const strata = fbm2(yNorm * 6.5 + seed, ang * 1.4 + seed * 0.3, 3, 503 + pi);
+      const c = baseLow.clone().lerp(baseHigh, clamp(yNorm * 1.05 + (strata - 0.5) * 0.4, 0, 1));
+      c.lerp(ridgeLight, smoothstep(0.55, 0.85, ridge) * (1 - yNorm) * 0.42);
+      c.lerp(valley, smoothstep(0.62, 0.9, strata) * yNorm * 0.25);
       colors.push(c.r, c.g, c.b);
     }
     geo.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
@@ -1000,6 +1044,18 @@ function buildTreesAndRocks(scene, world, RAPIER, fixed, track, occupied, villag
   // --- Bushes / olive shrubs ---
   const bushCount = 90;
   const bushGeo = new THREE.IcosahedronGeometry(1, 1);
+  // Noise displacement makes every shrub lumpy instead of a clean ball.
+  {
+    const bp = bushGeo.attributes.position;
+    for (let i = 0; i < bp.count; i++) {
+      const px = bp.getX(i);
+      const py = bp.getY(i);
+      const pz = bp.getZ(i);
+      const k = 1 + sfbm2(px * 1.9 + 3.1, pz * 1.9 + py * 1.3, 2, 17) * 0.22;
+      bp.setXYZ(i, px * k, py * k, pz * k);
+    }
+    bushGeo.computeVertexNormals();
+  }
   const bushMesh = new THREE.InstancedMesh(
     bushGeo,
     new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.95, flatShading: true }),
@@ -1045,6 +1101,22 @@ function buildTreesAndRocks(scene, world, RAPIER, fixed, track, occupied, villag
   // --- Coastal rocks ---
   const rockCount = 64;
   const rockGeo = new THREE.DodecahedronGeometry(1, 0);
+  // Craggy, noise-sculpted boulders. Values depend only on the vertex
+  // position, so shared corners stay welded after the displacement.
+  {
+    const rp = rockGeo.attributes.position;
+    for (let i = 0; i < rp.count; i++) {
+      const px = rp.getX(i);
+      const py = rp.getY(i);
+      const pz = rp.getZ(i);
+      const k =
+        1 +
+        sfbm2(px * 1.6 + py * 0.9 + 5.3, pz * 1.6 - py * 0.7, 3, 29) * 0.3 +
+        (ridged2(px * 1.1 + 2.0, pz * 1.1 + py, 2, 23) - 0.5) * 0.2;
+      rp.setXYZ(i, px * k, py * k, pz * k);
+    }
+    rockGeo.computeVertexNormals();
+  }
   const rockMesh = new THREE.InstancedMesh(
     rockGeo,
     new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.94, flatShading: true }),

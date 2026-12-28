@@ -13,6 +13,7 @@ It runs on PC and mobile.
 - **Game modes:** Time Attack (10 gates), Free Roam and a drift score system with multiplier.
 - **Garage:** 3 cars (Falcon GT, Vortex RS, Bandit 427) and 5 paints for each car.
 - **Sunset island track:** start gantry, grandstands, village, mountains, sea, minimap, 4 camera views.
+- **Procedural noise:** layered value noise, fBm and ridged noise shape the grass and sand colours, coastal dunes, shoreline, mountain ridges, boulders, shrubs, ocean ripples, shore foam and sky clouds.
 - **PC and mobile:** keyboard controls on PC, on-screen pedals and steering on touch screens, responsive layout in landscape and portrait.
 - **Synthesized sound:** engine, tyres, wind, gate beeps and collisions, made with the Web Audio API.
 - **Saved progress:** best lap time for each car and your settings are kept in the browser.
@@ -58,6 +59,7 @@ src/carModel.js   procedural 3D car models
 src/carSpecs.js   car specifications and medal targets
 src/track.js      track path, gates, kerbs, start gantry
 src/world.js      island terrain, sea, sky, village, lighting
+src/noise.js      procedural value noise, fBm and ridged noise (JS and GLSL)
 src/fx.js         tyre smoke, dust, skid marks, sparks
 src/audio.js      Web Audio synthesized sound
 src/styles.css    interface styles for desktop, mobile landscape and portrait
