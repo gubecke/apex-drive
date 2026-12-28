@@ -1,0 +1,42 @@
+name: Import source
+
+on:
+  push:
+    branches: [ main ]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: import-source
+  cancel-in-progress: false
+
+jobs:
+  import:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Import source archive and clean bootstrap files
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          if [ ! -f index.html ]; then
+            shopt -s nullglob
+            files=(payload-*.b64)
+            if [ ${#files[@]} -eq 0 ]; then
+              echo "No payload files in this commit. Nothing to do."
+              exit 0
+            fi
+            cat "${files[@]}" | tr -d '\n\r ' | base64 -d > /tmp/apex-src.tar.xz
+            tar -xJf /tmp/apex-src.tar.xz -C .
+            echo "Extracted files:"
+            find . -type f -not -path './.git/*' | sort
+          fi
+          rm -f payload-*.b64 .github/workflows/import-source.yml
+          rmdir .github/workflows .github 2>/dev/null || true
+          if [ -n "$(git status --porcelain)" ]; then
+            git add -A
+            git commit -m "Import Apex Drive source code"
+            git push
+          fi
