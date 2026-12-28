@@ -3,6 +3,8 @@
 A 3D coastal driving game with realistic vehicle physics, built with JavaScript, HTML and CSS.
 It runs on PC and mobile.
 
+**Play online:** https://gubecke.github.io/apex-drive/
+
 ![Three.js](https://img.shields.io/badge/Three.js-0.188-black) ![Rapier](https://img.shields.io/badge/Rapier-3D-orange) ![Vite](https://img.shields.io/badge/Vite-8-purple)
 
 ## Features
@@ -15,7 +17,9 @@ It runs on PC and mobile.
 - **Synthesized sound:** engine, tyres, wind, gate beeps and collisions, made with the Web Audio API.
 - **Saved progress:** best lap time for each car and your settings are kept in the browser.
 
-## Run it
+The site is published with GitHub Pages. Each push to `main` rebuilds the game with the workflow in `.github/workflows/deploy.yml`.
+
+## Run it locally
 
 ```bash
 npm install
