@@ -189,6 +189,8 @@ function cacheUI() {
     btnStart: $('btn-start'),
     btnFree: $('btn-free'),
     btnHelp: $('btn-help'),
+    btnFullscreenMenu: $('btn-fullscreen-menu'),
+    btnFullscreenHud: $('btn-fullscreen-hud'),
     btnSoundMenu: $('btn-sound-menu'),
     btnHelpX: $('btn-help-x'),
     btnHelpClose: $('btn-help-close'),
@@ -661,22 +663,62 @@ function resetCarToTrack() {
   toast('BACK ON TRACK', '', 1.0);
 }
 
+function fullscreenElement() {
+  return document.fullscreenElement || document.webkitFullscreenElement || null;
+}
+
+function lockLandscape() {
+  try {
+    if (screen.orientation && screen.orientation.lock) {
+      const p = screen.orientation.lock('landscape');
+      if (p && p.catch) p.catch(() => {});
+    }
+  } catch (err) {
+    /* Orientation lock is optional; ignore unsupported browsers. */
+  }
+}
+
+function syncFullscreenUI() {
+  const on = !!fullscreenElement();
+  for (const btn of [ui.btnFullscreenMenu, ui.btnFullscreenHud]) {
+    if (!btn) continue;
+    btn.classList.toggle('is-fullscreen', on);
+    btn.setAttribute('aria-label', on ? 'Exit fullscreen' : 'Enter fullscreen');
+    btn.setAttribute('aria-pressed', on ? 'true' : 'false');
+  }
+  if (ui.btnFullscreen) {
+    const label = ui.btnFullscreen.querySelector('strong');
+    if (label) label.textContent = on ? 'EXIT FULLSCREEN' : 'FULLSCREEN';
+  }
+}
+
 function toggleFullscreen() {
   const el = document.documentElement;
   try {
-    if (!document.fullscreenElement) {
-      const result = el.requestFullscreen && el.requestFullscreen();
+    if (!fullscreenElement()) {
+      const request = el.requestFullscreen || el.webkitRequestFullscreen;
+      if (!request) {
+        toast('FULLSCREEN NOT AVAILABLE', '', 1.3);
+        return;
+      }
+      const result = request.call(el);
       if (result && result.then) {
         result
           .then(() => {
-            if (screen.orientation && screen.orientation.lock) {
-              screen.orientation.lock('landscape').catch(() => {});
-            }
+            lockLandscape();
+            syncFullscreenUI();
           })
           .catch(() => toast('FULLSCREEN NOT AVAILABLE', '', 1.3));
+      } else {
+        lockLandscape();
+        syncFullscreenUI();
       }
-    } else if (document.exitFullscreen) {
-      document.exitFullscreen().catch(() => {});
+    } else {
+      const exit = document.exitFullscreen || document.webkitExitFullscreen;
+      if (exit) {
+        const result = exit.call(document);
+        if (result && result.catch) result.catch(() => {});
+      }
     }
   } catch (err) {
     toast('FULLSCREEN NOT AVAILABLE', '', 1.3);
@@ -1553,6 +1595,11 @@ function wireEvents() {
   bindClick(ui.btnRestart, () => startRace(mode));
   bindClick(ui.btnQuit, enterMenu);
   bindClick(ui.btnFullscreen, toggleFullscreen);
+  bindClick(ui.btnFullscreenMenu, toggleFullscreen);
+  bindClick(ui.btnFullscreenHud, toggleFullscreen);
+  document.addEventListener('fullscreenchange', syncFullscreenUI);
+  document.addEventListener('webkitfullscreenchange', syncFullscreenUI);
+  syncFullscreenUI();
 
   bindClick(ui.btnAgain, () => startRace('timeAttack'));
   bindClick(ui.btnResultsFree, () => startRace('free'));
@@ -1615,6 +1662,10 @@ function wireEvents() {
     }
     if (racing && gameKeys.has(e.code)) e.preventDefault();
 
+    if (e.code === 'KeyF') {
+      toggleFullscreen();
+      return;
+    }
     if (e.code === 'KeyM') {
       toggleMute();
       return;
@@ -1722,6 +1773,7 @@ window.__apex = {
   pauseGame,
   resumeGame,
   cycleCamera,
+  toggleFullscreen,
   resetCarToTrack,
   selectCar,
   selectPaint,

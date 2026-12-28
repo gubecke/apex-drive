@@ -208,6 +208,18 @@ kbd {
   display: block;
 }
 
+.ico-fs-exit {
+  display: none;
+}
+
+.is-fullscreen .ico-fs-enter {
+  display: none;
+}
+
+.is-fullscreen .ico-fs-exit {
+  display: block;
+}
+
 .btn {
   position: relative;
   display: inline-flex;
