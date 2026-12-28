@@ -85,6 +85,9 @@
             <button id="btn-free" class="btn btn-ghost btn-free" type="button">
               <span class="btn-copy"><strong>FREE ROAM</strong><small>No timer. Just drive.</small></span>
             </button>
+            <button id="btn-duel" class="btn btn-ghost btn-free btn-duel" type="button">
+              <span class="btn-copy"><strong>DUEL RIVAL</strong><small>One lap. Beat the Bandit.</small></span>
+            </button>
           </div>
 
           <div class="best-row">
@@ -103,7 +106,10 @@
         <aside class="garage glass" aria-label="Garage">
           <div class="garage-glow" aria-hidden="true"></div>
           <div class="garage-head">
-            <span class="label">YOUR GARAGE</span>
+            <span class="garage-head-left">
+              <span class="label">YOUR GARAGE</span>
+              <span class="bank-chip" title="Style points bank: earned by drifting, goals and races. Spend them on special paints.">STYLE <b id="style-bank">0</b></span>
+            </span>
             <div class="garage-nav">
               <button id="car-prev" class="mini-btn" type="button" aria-label="Previous car">
                 <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m14.5 5-7 7 7 7" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg>
@@ -175,6 +181,7 @@
           <div class="race-panel glass">
             <div class="race-mode"><i></i><span id="hud-mode">TIME ATTACK</span></div>
             <div class="timer" id="hud-timer">00:00.00</div>
+            <div id="split-delta" class="split-delta is-hidden" aria-live="polite">-0.00</div>
             <div class="cp-row">
               <span id="hud-cp-label">CHECKPOINT</span>
               <strong id="hud-cp">1 / 10</strong>
@@ -187,6 +194,11 @@
               <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3.5 19 20l-7-3.6L5 20 12 3.5Z" fill="currentColor"/></svg>
             </span>
             <div class="nav-copy"><small>NEXT CHECKPOINT</small><strong id="nav-dist">0 m</strong></div>
+          </div>
+
+          <div class="duel-chip glass is-hidden" id="duel-chip">
+            <span class="duel-pos" id="duel-pos">P1</span>
+            <div class="duel-copy"><small>RIVAL GAP</small><strong id="duel-gap">0 m</strong></div>
           </div>
 
           <div class="hud-right">
@@ -219,6 +231,12 @@
             <div class="style-panel glass">
               <span class="label">STYLE</span>
               <strong id="hud-style">0</strong>
+            </div>
+            <div id="free-goals" class="free-goals glass is-hidden">
+              <span class="fg" title="Sun Coins"><i class="fg-ico coin"></i><b id="fg-coins">0/12</b></span>
+              <span class="fg" title="Drift zones cleared"><i class="fg-ico zone"></i><b id="fg-zones">0/3</b></span>
+              <span class="fg" title="Speed trap records"><i class="fg-ico trap"></i><b id="fg-traps">0/3</b></span>
+              <span id="fg-live" class="fg-live is-hidden">DRIFT ZONE 0 / 0</span>
             </div>
             <div class="key-hints glass only-desktop">
               <span><kbd>W</kbd><kbd>S</kbd> Drive</span>
@@ -330,6 +348,10 @@
               <button class="switch" id="set-sound" type="button" role="switch" aria-checked="true" aria-label="Engine audio"><i></i></button>
             </div>
             <div class="setting-row">
+              <div><strong>Music</strong><small>Synthwave radio loop</small></div>
+              <button class="switch" id="set-music" type="button" role="switch" aria-checked="true" aria-label="Music"><i></i></button>
+            </div>
+            <div class="setting-row">
               <div><strong>Traction control</strong><small>Eases power when the rear slides</small></div>
               <button class="switch" id="set-tc" type="button" role="switch" aria-checked="true" aria-label="Traction control"><i></i></button>
             </div>
@@ -379,6 +401,7 @@
                 <li><span><kbd>P</kbd> / <kbd>Esc</kbd></span><b>Pause</b></li>
                 <li><span><kbd>M</kbd></span><b>Mute audio</b></li>
                 <li><span><kbd>F</kbd></span><b>Fullscreen</b></li>
+                <li><span><kbd>Pad</kbd></span><b>Stick steer · RT gas · LT brake · A handbrake · Y camera · Start pause</b></li>
               </ul>
             </div>
             <div class="help-col">
@@ -397,6 +420,8 @@
           <div class="help-notes">
             <div><i class="dot teal"></i><p><b>Real physics.</b> Weight shifts under braking and cornering. The rear tyres lose grip on grass and with the handbrake.</p></div>
             <div><i class="dot orange"></i><p><b>Race craft.</b> Brake in a straight line, turn in smoothly and get back on the power as the car straightens.</p></div>
+            <div><i class="dot gold"></i><p><b>Free Roam goals.</b> Collect 12 Sun Coins, clear drift zones and set speed trap records to bank style points for special paints.</p></div>
+            <div><i class="dot gold"></i><p><b>Duel.</b> One lap against the Bandit rival. A ghost car and split times chase your best in Time Attack.</p></div>
           </div>
           <button id="btn-help-close" class="btn btn-primary" type="button"><span class="btn-copy"><strong>GOT IT</strong></span></button>
         </div>
@@ -407,8 +432,8 @@
         <div class="modal glass results-modal">
           <div class="results-top">
             <div>
-              <p class="kicker">TIME ATTACK COMPLETE</p>
-              <h2>SUNSET CIRCUIT</h2>
+              <p class="kicker" id="results-kicker">TIME ATTACK COMPLETE</p>
+              <h2 id="results-title">SUNSET CIRCUIT</h2>
             </div>
             <div class="medal" id="results-medal"><span id="medal-label">GOLD</span><i></i><i></i><i></i></div>
           </div>
@@ -422,7 +447,7 @@
             <div><span>STYLE POINTS</span><strong id="results-style">0</strong></div>
             <div><span>CAR</span><strong id="results-car">FALCON GT</strong></div>
           </div>
-          <div class="medal-targets">
+          <div class="medal-targets" id="results-targets">
             <span><i class="medal-dot gold"></i>GOLD <b id="results-gold">46.00</b></span>
             <span><i class="medal-dot silver"></i>SILVER <b id="results-silver">52.00</b></span>
             <span><i class="medal-dot bronze"></i>BRONZE <b id="results-bronze">60.00</b></span>

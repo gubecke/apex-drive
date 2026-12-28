@@ -10,8 +10,12 @@ It runs on PC and mobile.
 ## Features
 
 - **Realistic vehicle physics** with Rapier 3D: tyre grip, weight transfer, rear-wheel and all-wheel drive, handbrake drifts, counter-steer help, traction control and off-road surfaces.
-- **Game modes:** Time Attack (10 gates), Free Roam and a drift score system with multiplier.
-- **Garage:** 3 cars (Falcon GT, Vortex RS, Bandit 427) and 5 paints for each car.
+- **Game modes:** Time Attack (10 gates), Duel Rival (one lap against an AI-driven Bandit) and Free Roam, plus a drift score system with multiplier.
+- **Ghost car and split times:** Time Attack records each run. Your best lap becomes a translucent hologram ghost, and each gate shows a green or red time difference against that best run.
+- **Free Roam goals:** 3 drift zones, 3 speed traps with bronze, silver and gold thresholds, and 12 hidden Sun Coins. Goals, best scores and collected coins are saved.
+- **Garage and progression:** 3 cars (Falcon GT, Vortex RX, Bandit V8) with 5 paints each, plus 4 unlockable premium paints bought with style points. Drifting, goals, races and duels fill a saved style bank, and 14 achievements give bonus points.
+- **Gamepad support:** standard gamepads work with analog steering, triggers for throttle and brake, camera, reset, pause and vibration.
+- **Music and sound:** a procedural sunset synthwave radio loop with its own switch, plus synthesized engine, tyres, wind, gate whooshes, drift ticks, exhaust crackle and collisions.
 - **Sunset island track:** start gantry, grandstands, village, mountains, sea, minimap, 4 camera views.
 - **Procedural noise:** layered value noise, fBm and ridged noise shape the grass and sand colours, coastal dunes, shoreline, mountain ridges, boulders, shrubs, ocean ripples, shore foam and sky clouds.
 - **Normal, roughness and ambient occlusion maps:** seamless maps are generated at startup from tileable noise. Normal maps add surface bumps to the asphalt, grass and sand, boulders and two scrolling layers of ocean wavelets. Roughness maps vary how polished or matte each surface looks, and AO maps darken crevices.
@@ -21,9 +25,9 @@ It runs on PC and mobile.
 - **Post-processing:** screen-space ambient occlusion, subtle bloom, volumetric sun shafts, camera motion blur, a teal-orange colour grade with vignette and film grain, and FXAA. Ambient occlusion and motion blur switch off on the low quality preset.
 - **Subsurface scattering:** a shader patch lets warm low sunlight wrap around and shine through thin surfaces: palm fronds, bushes, cypress trees and hot-air balloon fabric.
 - **Atmospheric particles:** sunlit dust motes, drifting glowing embers and soft sea mist around the island.
-- **PC and mobile:** keyboard controls on PC, on-screen pedals and steering on touch screens, responsive layout in landscape and portrait.
-- **Synthesized sound:** engine, tyres, wind, gate beeps and collisions, made with the Web Audio API.
-- **Saved progress:** best lap time for each car and your settings are kept in the browser.
+- **PC and mobile:** keyboard, gamepad or touch controls; a fullscreen button in the menu and HUD with the F key; on-screen pedals and steering; responsive layout in landscape and portrait; a rotate hint in portrait play; screen wake lock during races; and light vibration on gates, coins and impacts.
+- **Smart graphics:** HIGH and LOW presets. If the HIGH preset runs too slowly, the game drops to LOW automatically and says so. Low quality turns off ambient occlusion, motion blur and planar reflections.
+- **Saved progress:** best lap times, the best ghost per car, free roam goals, style bank, unlocked paints, achievements and settings are kept in the browser.
 
 The site is published with GitHub Pages. Each push to `main` rebuilds the game with the workflow in `.github/workflows/deploy.yml`.
 
@@ -45,15 +49,18 @@ npm run preview
 
 ## Controls
 
-| Action | PC | Mobile |
-| --- | --- | --- |
-| Throttle | `W` or `↑` | GAS |
-| Brake / reverse | `S` or `↓` | BRAKE |
-| Steer | `A` `D` or `←` `→` | `<` `>` |
-| Handbrake / drift | `Space` | DRIFT |
-| Camera | `C` | Camera button |
-| Reset to track | `R` | Reset button |
-| Pause | `Esc` or `P` | Pause button |
+| Action | PC | Gamepad | Mobile |
+| --- | --- | --- | --- |
+| Throttle | `W` or `↑` | RT | GAS |
+| Brake / reverse | `S` or `↓` | LT | BRAKE |
+| Steer | `A` `D` or `←` `→` | Left stick / D-pad | `<` `>` |
+| Handbrake / drift | `Space` | A / B | DRIFT |
+| Camera | `C` | Y | Camera button |
+| Reset to track | `R` | X | Reset button |
+| Pause | `Esc` or `P` | Start | Pause button |
+| Music on / off | — | — | Pause menu switch |
+| Mute | `M` | — | Speaker button |
+| Fullscreen | `F` | — | Fullscreen button |
 
 ## Project structure
 
@@ -74,6 +81,13 @@ src/hdriSky.js    procedural HDRI sky and environment map
 src/waterReflection.js  planar reflection for the ocean
 src/subsurface.js fake subsurface scattering / translucency for foliage and fabric
 src/ambientParticles.js  dust motes, embers and sea mist particles
+src/ghost.js      Time Attack ghost recorder, playback, ghost car mesh and split deltas
+src/gamepad.js    gamepad polling, analog input mapping and rumble
+src/autoperf.js   automatic frame-time monitor for the low quality fallback
+src/goals.js      Free Roam drift zones, speed traps and Sun Coins
+src/rival.js      AI rival car and lap progress tracker for Duel mode
+src/progression.js  style bank, premium paints and achievements
+src/music.js      procedural synthwave music engine
 src/audio.js      Web Audio synthesized sound
 src/styles.css    interface styles for desktop, mobile landscape and portrait
 ```

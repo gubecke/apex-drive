@@ -140,7 +140,12 @@ export class Car {
 
   setPaint(index) {
     this.paintIndex = index % this.spec.paints.length;
-    const hex = this.spec.paints[this.paintIndex].hex;
+    this.setPaintHex(this.spec.paints[this.paintIndex].hex);
+  }
+
+  // Direct colour override used by unlockable premium paints.
+  setPaintHex(hex) {
+    this.paintHex = hex;
     this.model.paint.color.setHex(hex);
     this.model.paintDark.color.setHex(hex).multiplyScalar(0.72);
   }

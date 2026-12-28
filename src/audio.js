@@ -20,6 +20,8 @@ export class RaceAudio {
     this.state = { smoothedGear: 1, tireLevel: 0 };
     this._lastGear = 1;
     this._gears = 1;
+    this._lastThrottle = 0;
+    this._popCooldown = 0;
   }
 
   get supported() {
@@ -225,6 +227,7 @@ export class RaceAudio {
     const ctx = this.ctx;
     const now = ctx.currentTime;
     const eng = this.engineNodes;
+    if (this._popCooldown > 0) this._popCooldown = Math.max(0, this._popCooldown - (dt || 0));
     const active = state === 'playing' || state === 'countdown' || state === 'finished' || state === 'menu';
     const paused = state === 'paused' || state === 'loading';
     const idleOnly = state === 'menu' || state === 'countdown';
@@ -287,27 +290,124 @@ export class RaceAudio {
 
     // Exhaust pop / blip on upshifts for a bit of drama.
     if (v.gear !== this._lastGear && !v.reversing && this._lastGear >= 1) {
-      if (v.gear > this._lastGear) this._shiftBlip(v.gear);
+      if (v.gear > this._lastGear) this._shiftBlip(v.gear, v.spec.id === 'bandit');
     }
     this._lastGear = v.gear;
+
+    // Muscle car backfire: a soft crackle when lifting off at high revs.
+    if (
+      v.spec.id === 'bandit' &&
+      state === 'playing' &&
+      !v.offRoad &&
+      this._lastThrottle > 0.7 &&
+      throttle < 0.15 &&
+      rpmNorm > 0.55 &&
+      v.forwardSpeed > 8 &&
+      this._popCooldown <= 0
+    ) {
+      this._popCooldown = 1.6;
+      this._backfire();
+    }
+    this._lastThrottle = throttle;
   }
 
-  _shiftBlip(gear) {
+  _shiftBlip(gear, deep = false) {
     if (!this.ctx || this.muted) return;
     const ctx = this.ctx;
     const now = ctx.currentTime;
     const osc = ctx.createOscillator();
     osc.type = 'square';
-    osc.frequency.setValueAtTime(105 + gear * 8, now);
-    osc.frequency.exponentialRampToValueAtTime(55, now + 0.08);
+    osc.frequency.setValueAtTime((deep ? 86 : 105) + gear * 8, now);
+    osc.frequency.exponentialRampToValueAtTime(deep ? 42 : 55, now + (deep ? 0.1 : 0.08));
     const g = ctx.createGain();
     g.gain.setValueAtTime(0.0, now);
-    g.gain.linearRampToValueAtTime(0.08, now + 0.008);
-    g.gain.exponentialRampToValueAtTime(0.001, now + 0.11);
+    g.gain.linearRampToValueAtTime(deep ? 0.11 : 0.08, now + 0.008);
+    g.gain.exponentialRampToValueAtTime(0.001, now + (deep ? 0.15 : 0.11));
     osc.connect(g);
     g.connect(this.master);
     osc.start(now);
-    osc.stop(now + 0.13);
+    osc.stop(now + (deep ? 0.18 : 0.13));
+    // A short exhaust crackle layered under the muscle car's upshift.
+    if (deep) this._crackle(now, 0.09, 0.05);
+  }
+
+  _backfire() {
+    if (!this.ctx || this.muted) return;
+    const now = this.ctx.currentTime;
+    this._crackle(now, 0.16, 0.075);
+    const osc = this.ctx.createOscillator();
+    osc.type = 'square';
+    osc.frequency.setValueAtTime(72, now);
+    osc.frequency.exponentialRampToValueAtTime(38, now + 0.09);
+    const g = this.ctx.createGain();
+    g.gain.setValueAtTime(0.0001, now);
+    g.gain.linearRampToValueAtTime(0.09, now + 0.006);
+    g.gain.exponentialRampToValueAtTime(0.0001, now + 0.13);
+    osc.connect(g);
+    g.connect(this.master);
+    osc.start(now);
+    osc.stop(now + 0.15);
+  }
+
+  _crackle(start, gainVal, dur) {
+    if (!this.ctx || this.muted || !this.noiseBuffer) return;
+    const ctx = this.ctx;
+    const src = ctx.createBufferSource();
+    src.buffer = this.noiseBuffer;
+    const lp = ctx.createBiquadFilter();
+    lp.type = 'lowpass';
+    lp.frequency.setValueAtTime(1100, start);
+    lp.frequency.exponentialRampToValueAtTime(380, start + dur);
+    lp.Q.value = 0.9;
+    const g = ctx.createGain();
+    g.gain.setValueAtTime(0.0001, start);
+    g.gain.linearRampToValueAtTime(gainVal, start + 0.005);
+    g.gain.exponentialRampToValueAtTime(0.0001, start + dur);
+    src.connect(lp);
+    lp.connect(g);
+    g.connect(this.master);
+    src.start(start, Math.random() * 0.6);
+    src.stop(start + dur + 0.03);
+  }
+
+  /* Airy whoosh when the car sweeps through a checkpoint gate. */
+  gateWhoosh(final = false) {
+    if (!this.ctx || this.muted || !this.noiseBuffer) return;
+    const ctx = this.ctx;
+    const now = ctx.currentTime;
+    const dur = final ? 0.52 : 0.36;
+    const src = ctx.createBufferSource();
+    src.buffer = this.noiseBuffer;
+    const bp = ctx.createBiquadFilter();
+    bp.type = 'bandpass';
+    bp.Q.value = 1.25;
+    const f0 = final ? 520 : 420;
+    const f1 = final ? 3000 : 2000;
+    bp.frequency.setValueAtTime(f0, now);
+    bp.frequency.exponentialRampToValueAtTime(f1, now + dur * 0.55);
+    bp.frequency.exponentialRampToValueAtTime(f0 * 0.8, now + dur);
+    const g = ctx.createGain();
+    g.gain.setValueAtTime(0.0001, now);
+    g.gain.linearRampToValueAtTime(final ? 0.2 : 0.13, now + dur * 0.42);
+    g.gain.exponentialRampToValueAtTime(0.0001, now + dur);
+    src.connect(bp);
+    bp.connect(g);
+    g.connect(this.master);
+    src.start(now, Math.random() * 0.5);
+    src.stop(now + dur + 0.04);
+    // Soft rising tone under the air sweep for a sensation of speed.
+    const base = final ? 520 : 620;
+    this._tone(base, 0, dur * 0.7, 'triangle', final ? 0.09 : 0.055, base * 1.6);
+    if (final) this._tone(base * 1.5, 0.08, dur * 0.7, 'sine', 0.05, base * 2.1);
+  }
+
+  /* Light sparkle when the drift multiplier steps up. */
+  driftTick(level = 1) {
+    if (!this.ctx || this.muted) return;
+    const step = clamp(level, 1, 6);
+    const base = 720 + step * 95;
+    this._tone(base, 0, 0.09, 'triangle', 0.06, base * 1.18);
+    this._tone(base * 1.5, 0.045, 0.12, 'sine', 0.035);
   }
 
   _tone(freq, start, duration, type = 'sine', volume = 0.16, slideTo = null) {
