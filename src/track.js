@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { clamp, lerp, mulberry32, makeCanvas } from './utils.js';
-import { createAsphaltNormalMap } from './normalMaps.js';
+import { createAsphaltNormalMap, createAsphaltRoughnessMap, createAsphaltAOMap } from './normalMaps.js';
 
 export const ROAD_HALF = 6.6;
 export const ROAD_WIDTH = ROAD_HALF * 2;
@@ -518,12 +518,17 @@ export class Track {
     const maxAniso = Math.min(8, this.renderer?.capabilities?.getMaxAnisotropy?.() || 4);
     const asphaltTex = createAsphaltTexture(maxAniso);
     const asphaltNormal = createAsphaltNormalMap(maxAniso);
+    const asphaltRoughness = createAsphaltRoughnessMap(maxAniso);
+    const asphaltAO = createAsphaltAOMap(maxAniso);
     const asphaltMat = new THREE.MeshStandardMaterial({
       map: asphaltTex,
       normalMap: asphaltNormal,
       normalScale: new THREE.Vector2(0.38, 0.38),
+      roughnessMap: asphaltRoughness,
+      aoMap: asphaltAO,
+      aoMapIntensity: 0.5,
       color: 0xffffff,
-      roughness: 0.88,
+      roughness: 1.0,
       metalness: 0.04,
       envMapIntensity: 0.25,
     });

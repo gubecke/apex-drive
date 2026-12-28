@@ -13,6 +13,7 @@ import { Car } from './car.js';
 import { CAR_SPECS } from './carSpecs.js';
 import { Track, GATE_COUNT, ROAD_HALF } from './track.js';
 import { buildWorld, createEnvironmentTexture } from './world.js';
+import { createPostFX } from './postfx.js';
 import { FX } from './fx.js';
 import { RaceAudio } from './audio.js';
 import { clamp, damp, formatTime, smoothstep } from './utils.js';
@@ -92,6 +93,7 @@ let camera = null;
 let physics = null;
 let track = null;
 let env = null;
+let postfx = null;
 let fx = null;
 let audio = null;
 let car = null;
@@ -316,7 +318,8 @@ async function boot() {
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
     renderer.toneMappingExposure = 1.08;
     renderer.shadowMap.enabled = true;
-    renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    // VSM gives soft, blurry penumbras (sunLight.shadow.radius/blurSamples are set in world.js).
+    renderer.shadowMap.type = THREE.VSMShadowMap;
 
     scene = new THREE.Scene();
     scene.background = new THREE.Color(0x1c1830);
@@ -356,6 +359,9 @@ async function boot() {
     syncSettingsUI();
     applyQuality(true);
     applyTouchMode();
+
+    postfx = createPostFX(renderer, scene, camera, { quality: settings.quality });
+    postfx.setSize(window.innerWidth, window.innerHeight);
 
     setLoader(94, 'CHECKING THE STARTING GRID');
     await nextFrame();
@@ -510,6 +516,15 @@ function applyQuality(resize = true) {
   }
   if (car) car.setQuality(settings.quality);
   if (fx) fx.setViewport(renderer.domElement.height);
+  if (env && env.setQuality) env.setQuality(settings.quality);
+  if (env && env.ambient) {
+    env.ambient.setViewport(renderer.domElement.height);
+    env.ambient.setQuality(settings.quality);
+  }
+  if (postfx) {
+    postfx.setQuality(settings.quality);
+    postfx.setSize(window.innerWidth, window.innerHeight);
+  }
 }
 
 function setQuality(quality) {
@@ -1134,7 +1149,11 @@ function frame(now) {
     drawMinimap();
   }
 
-  renderer.render(scene, camera);
+  // WorldFX hook: render the planar water reflection before the main pass.
+  if (env && env.updateReflection) env.updateReflection(renderer, camera);
+
+  if (postfx) postfx.render(dt, time);
+  else renderer.render(scene, camera);
 }
 
 function updateCamera(dt) {
@@ -1671,6 +1690,8 @@ function onResize() {
   renderer.setPixelRatio(pixelRatio());
   renderer.setSize(w, h, false);
   if (fx) fx.setViewport(renderer.domElement.height);
+  if (env && env.ambient) env.ambient.setViewport(renderer.domElement.height);
+  if (postfx) postfx.setSize(w, h);
 }
 
 /* --------------------------------------------------------------------------
@@ -1685,6 +1706,7 @@ window.__apex = {
   get scene() { return scene; },
   get camera() { return camera; },
   get renderer() { return renderer; },
+  get postfx() { return postfx; },
   get physics() { return physics; },
   get settings() { return settings; },
   get raceTime() { return raceTime; },

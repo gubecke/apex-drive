@@ -2,8 +2,20 @@ import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { clamp, lerp, smoothstep, mulberry32, randRange, pick, makeCanvas } from './utils.js';
 import { fbm2, sfbm2, ridged2, GLSL_NOISE } from './noise.js';
-import { createGroundNormalMap, createRockNormalMap, createWaterNormalMap } from './normalMaps.js';
+import {
+  createGroundNormalMap,
+  createRockNormalMap,
+  createWaterNormalMap,
+  createGroundRoughnessMap,
+  createGroundAOMap,
+  createRockRoughnessMap,
+  createRockAOMap,
+} from './normalMaps.js';
+import { createHDRISky, getCachedHDRISky } from './hdriSky.js';
+import { PlanarReflection } from './waterReflection.js';
 import { COLLISION_GROUPS } from './groups.js';
+import { AmbientParticles } from './ambientParticles.js';
+import { applySubsurface } from './subsurface.js';
 import { ROAD_HALF, ROAD_WIDTH } from './track.js';
 
 // Direction from the world toward the setting sun (south-west, low on the horizon).
@@ -138,6 +150,8 @@ const OCEAN_VERTEX = /* glsl */ `
   }
 `;
 
+const OCEAN_Y_GLSL = OCEAN_Y.toFixed(3);
+
 const OCEAN_FRAGMENT = /* glsl */ `
   precision highp float;
   uniform vec3 uSunDir;
@@ -148,6 +162,9 @@ const OCEAN_FRAGMENT = /* glsl */ `
   uniform vec3 uSkyMid;
   uniform float uTime;
   uniform sampler2D uNormalMap;
+  uniform sampler2D uReflectionMap;
+  uniform mat4 uReflectionMatrix;
+  uniform float uReflectionStrength;
   varying vec3 vWorldPos;
   varying vec3 vNormalW;
   ${GLSL_NOISE}
@@ -185,7 +202,14 @@ const OCEAN_FRAGMENT = /* glsl */ `
 
     vec3 R = reflect(-V, N);
     vec3 skyRef = mix(uHorizon, uSkyMid, smoothstep(0.0, 0.3, R.y));
-    vec3 col = mix(water, skyRef, clamp(fres * 0.82 + 0.09, 0.0, 1.0));
+    // Planar reflection: project the surface point into the mirrored view and
+    // sample the reflected scene, distorting it with the ripple normal.
+    vec4 reflCoord = uReflectionMatrix * vec4(vWorldPos.x, ${OCEAN_Y_GLSL}, vWorldPos.z, 1.0);
+    vec2 reflUv = reflCoord.xy / max(reflCoord.w, 0.0001) + N.xz * 0.055;
+    reflUv = clamp(reflUv, vec2(0.002), vec2(0.998));
+    vec3 planarRefl = min(texture2D(uReflectionMap, reflUv).rgb, vec3(12.0));
+    vec3 reflectionCol = mix(skyRef, planarRefl, uReflectionStrength);
+    vec3 col = mix(water, reflectionCol, clamp(fres * 0.82 + 0.09, 0.0, 1.0));
 
     vec3 Rsun = reflect(-uSunDir, N);
     float align = clamp(dot(Rsun, V), 0.0, 1.0);
@@ -233,6 +257,15 @@ function makeSkyMaterial(clouds = true) {
 }
 
 export function createEnvironmentTexture(renderer) {
+  // Preferred path: the procedural HDRI sky (equirect texture -> PMREM).
+  try {
+    const hdri = createHDRISky(renderer, SUN_DIR);
+    return hdri.envMap;
+  } catch (err) {
+    console.warn('HDRI sky unavailable, using the procedural fallback environment.', err);
+  }
+
+  // Fallback: render the old sky dome shader into a PMREM environment.
   const envScene = new THREE.Scene();
   const skyMat = makeSkyMaterial(false);
   const sky = new THREE.Mesh(new THREE.SphereGeometry(100, 32, 16), skyMat);
@@ -402,10 +435,15 @@ function buildSky(scene) {
 function buildOcean(scene) {
   const geo = new THREE.PlaneGeometry(3600, 3600, 120, 120);
   geo.rotateX(-Math.PI / 2);
+  // Planar reflection target + mirrored camera for the water surface.
+  const reflection = new PlanarReflection({ planeY: OCEAN_Y });
   const mat = new THREE.ShaderMaterial({
     uniforms: {
       uTime: { value: 0 },
       uNormalMap: { value: createWaterNormalMap() },
+      uReflectionMap: { value: reflection.target.texture },
+      uReflectionMatrix: { value: reflection.textureMatrix },
+      uReflectionStrength: { value: 0 },
       uSunDir: { value: SUN_DIR.clone() },
       uSunColor: { value: new THREE.Color(0xffb672) },
       uDeep: { value: new THREE.Color(0x0c3348) },
@@ -421,7 +459,7 @@ function buildOcean(scene) {
   mesh.position.set(0, OCEAN_Y, 38);
   mesh.renderOrder = -50;
   scene.add(mesh);
-  return { mesh, mat };
+  return { mesh, mat, reflection };
 }
 
 function buildIsland(scene) {
@@ -505,11 +543,14 @@ function buildIsland(scene) {
   geo.computeVertexNormals();
   const mat = new THREE.MeshStandardMaterial({
     vertexColors: true,
-    roughness: 0.96,
+    roughness: 1.0,
     metalness: 0.0,
     envMapIntensity: 0.15,
     normalMap: createGroundNormalMap(),
     normalScale: new THREE.Vector2(0.36, 0.36),
+    roughnessMap: createGroundRoughnessMap(),
+    aoMap: createGroundAOMap(),
+    aoMapIntensity: 0.55,
   });
   const mesh = new THREE.Mesh(geo, mat);
   mesh.receiveShadow = true;
@@ -934,13 +975,17 @@ function buildPalms(scene, world, RAPIER, fixed, track, occupied) {
     leafGeo.computeVertexNormals();
   }
   const frondsPerPalm = 9;
-  const leafMat = new THREE.MeshStandardMaterial({
-    color: 0xffffff,
-    roughness: 0.78,
-    metalness: 0.0,
-    side: THREE.DoubleSide,
-    envMapIntensity: 0.25,
-  });
+  // Fake subsurface scattering: low sunset light glows through thin fronds.
+  const leafMat = applySubsurface(
+    new THREE.MeshStandardMaterial({
+      color: 0xffffff,
+      roughness: 0.78,
+      metalness: 0.0,
+      side: THREE.DoubleSide,
+      envMapIntensity: 0.25,
+    }),
+    { color: 0xcfe06a, strength: 0.14, power: 3.0, wrap: 0.14, thickness: 0.35, spread: 0.22 }
+  );
   const leaves = new THREE.InstancedMesh(leafGeo, leafMat, count * frondsPerPalm);
   leaves.castShadow = true;
 
@@ -1032,7 +1077,13 @@ function buildTreesAndRocks(scene, world, RAPIER, fixed, track, occupied, villag
   const cypGeo = new THREE.ConeGeometry(1, 1, 7, 3).translate(0, 0.5, 0);
   const cypMesh = new THREE.InstancedMesh(
     cypGeo,
-    new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.9, metalness: 0.0 }),
+    applySubsurface(new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.9, metalness: 0.0 }), {
+      color: 0xb7c96a,
+      strength: 0.07,
+      power: 3.0,
+      wrap: 0.1,
+      spread: 0.16,
+    }),
     cypressSpots.length
   );
   cypMesh.castShadow = true;
@@ -1073,7 +1124,13 @@ function buildTreesAndRocks(scene, world, RAPIER, fixed, track, occupied, villag
   }
   const bushMesh = new THREE.InstancedMesh(
     bushGeo,
-    new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.95, flatShading: true }),
+    applySubsurface(new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.95, flatShading: true }), {
+      color: 0xd9b85a,
+      strength: 0.09,
+      power: 2.8,
+      wrap: 0.12,
+      spread: 0.2,
+    }),
     bushCount
   );
   bushMesh.castShadow = true;
@@ -1136,10 +1193,13 @@ function buildTreesAndRocks(scene, world, RAPIER, fixed, track, occupied, villag
     rockGeo,
     new THREE.MeshStandardMaterial({
       color: 0xffffff,
-      roughness: 0.94,
+      roughness: 1.0,
       flatShading: true,
       normalMap: createRockNormalMap(),
       normalScale: new THREE.Vector2(0.7, 0.7),
+      roughnessMap: createRockRoughnessMap(),
+      aoMap: createRockAOMap(),
+      aoMapIntensity: 0.6,
     }),
     rockCount
   );
@@ -1597,14 +1657,17 @@ function buildBalloons(scene) {
     const tex = balloonTexture(s.palette);
     const envelope = new THREE.Mesh(
       new THREE.SphereGeometry(7.2, 28, 18),
-      new THREE.MeshStandardMaterial({
-        map: tex,
-        roughness: 0.78,
-        metalness: 0.0,
-        emissive: 0xffffff,
-        emissiveMap: tex,
-        emissiveIntensity: 0.14,
-      })
+      applySubsurface(
+        new THREE.MeshStandardMaterial({
+          map: tex,
+          roughness: 0.78,
+          metalness: 0.0,
+          emissive: 0xffffff,
+          emissiveMap: tex,
+          emissiveIntensity: 0.14,
+        }),
+        { color: 0xffb060, strength: 0.2, power: 2.2, wrap: 0.1, thickness: 0.2, spread: 0.25 }
+      )
     );
     envelope.scale.set(1, 1.16, 1);
     g.add(envelope);
@@ -1813,13 +1876,16 @@ export function buildWorld(scene, physics, RAPIER, track, quality = 'high') {
   sunLight.shadow.mapSize.set(quality === 'high' ? 2048 : 1024, quality === 'high' ? 2048 : 1024);
   sunLight.shadow.camera.near = 20;
   sunLight.shadow.camera.far = 280;
-  sunLight.shadow.camera.left = -58;
-  sunLight.shadow.camera.right = 58;
-  sunLight.shadow.camera.top = 58;
-  sunLight.shadow.camera.bottom = -58;
-  sunLight.shadow.bias = -0.00035;
-  sunLight.shadow.normalBias = 0.045;
-  sunLight.shadow.radius = 2.2;
+  sunLight.shadow.camera.left = -62;
+  sunLight.shadow.camera.right = 62;
+  sunLight.shadow.camera.top = 62;
+  sunLight.shadow.camera.bottom = -62;
+  // Soft shadows: main.js enables VSMShadowMap, which uses radius and
+  // blurSamples to blur the shadow map. The values stay harmless under PCF.
+  sunLight.shadow.bias = -0.0002;
+  sunLight.shadow.normalBias = 0.05;
+  sunLight.shadow.radius = 3.5;
+  sunLight.shadow.blurSamples = 16;
   scene.add(sunLight, sunLight.target);
 
   const fill = new THREE.DirectionalLight(0x7f9dff, 0.55);
@@ -1828,8 +1894,29 @@ export function buildWorld(scene, physics, RAPIER, track, quality = 'high') {
 
   scene.fog = new THREE.Fog(0xf2a17b, 180, 1250);
 
-  // Sky + sea
-  const sky = buildSky(scene);
+  // Sky + sea: use the procedural HDRI as background + environment when it
+  // was built (createEnvironmentTexture runs before buildWorld in main.js).
+  // Otherwise fall back to the old sky dome mesh.
+  let hdri = getCachedHDRISky();
+  if (!hdri && track && track.renderer) {
+    // main.js normally builds the HDRI through createEnvironmentTexture first;
+    // this keeps the sky working even if buildWorld is called on its own.
+    try {
+      hdri = createHDRISky(track.renderer, SUN_DIR);
+    } catch (err) {
+      console.warn('HDRI sky unavailable, using the sky dome fallback.', err);
+      hdri = null;
+    }
+  }
+  let sky;
+  if (hdri) {
+    scene.background = hdri.texture;
+    scene.backgroundIntensity = 1.0;
+    scene.environment = hdri.envMap;
+    sky = { hdri: true, mesh: null, mat: { uniforms: { uTime: { value: 0 } } } };
+  } else {
+    sky = buildSky(scene);
+  }
   const ocean = buildOcean(scene);
   const island = buildIsland(scene);
   buildMountains(scene);
@@ -1848,11 +1935,16 @@ export function buildWorld(scene, physics, RAPIER, track, quality = 'high') {
   buildTreesAndRocks(scene, physics, RAPIER, fixed, track, occupied, villageCenter);
   const boats = buildBoats(scene);
   const balloons = buildBalloons(scene);
+  const ambient = new AmbientParticles(scene, { quality });
   const props = buildTrackProps(scene, physics, RAPIER, fixed, track);
   syncCones(props.cones, props.coneMesh);
 
   const sunTarget = new THREE.Vector3();
   let foamPulse = 0;
+  const reflectionHidden = [];
+  // Planar reflection costs one extra scene render, so it is reserved for the
+  // high quality preset; low quality keeps the analytic sky reflection only.
+  let reflectionEnabled = quality !== 'low';
 
   const env = {
     sky,
@@ -1861,16 +1953,24 @@ export function buildWorld(scene, physics, RAPIER, track, quality = 'high') {
     hemi,
     fill,
     lighthouse,
+    ambient,
     props,
     resetCones: () => {
       resetCones(props.cones);
       syncCones(props.cones, props.coneMesh);
     },
     syncCones: () => syncCones(props.cones, props.coneMesh),
+    setQuality(q) {
+      reflectionEnabled = q !== 'low';
+      if (!reflectionEnabled) ocean.mat.uniforms.uReflectionStrength.value = 0;
+    },
     update(dt, time, camera, focus) {
-      // Sky stays centred on the camera.
-      sky.mesh.position.copy(camera.position);
-      sky.mat.uniforms.uTime.value = time;
+      // Sky dome fallback stays centred on the camera; the HDRI background is
+      // attached to scene.background and needs no per-frame update.
+      if (sky.mesh) {
+        sky.mesh.position.copy(camera.position);
+        sky.mat.uniforms.uTime.value = time;
+      }
       ocean.mat.uniforms.uTime.value = time;
 
       // Keep the shadow frustum around the car.
@@ -1907,6 +2007,28 @@ export function buildWorld(scene, physics, RAPIER, track, quality = 'high') {
         b.group.rotation.y = Math.sin(time * 0.09 + b.phase) * 0.3;
         b.burner.material.opacity = 0.65 + 0.3 * Math.abs(Math.sin(time * 2.0 + b.phase));
       }
+
+      // Atmospheric particles: sunlit motes, glowing embers and sea mist.
+      ambient.update(dt, time, camera, focus);
+    },
+    // Called by main.js right before the final render: refresh the planar
+    // reflection target for the ocean with the current camera.
+    updateReflection(renderer, camera) {
+      const refl = ocean.reflection;
+      if (!refl || !reflectionEnabled) {
+        ocean.mat.uniforms.uReflectionStrength.value = 0;
+        return false;
+      }
+      reflectionHidden.length = 0;
+      reflectionHidden.push(ocean.mesh, island.foam);
+      // Transparent particle clouds (tyre smoke, sparks, ambient motes) are
+      // skipped so they never smear the mirrored image.
+      scene.traverse((child) => {
+        if (child.isPoints && child.visible) reflectionHidden.push(child);
+      });
+      const ok = refl.update(renderer, scene, camera, reflectionHidden);
+      ocean.mat.uniforms.uReflectionStrength.value = ok ? 1.0 : 0.0;
+      return ok;
     },
   };
   return env;

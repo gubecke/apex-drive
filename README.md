@@ -14,7 +14,13 @@ It runs on PC and mobile.
 - **Garage:** 3 cars (Falcon GT, Vortex RS, Bandit 427) and 5 paints for each car.
 - **Sunset island track:** start gantry, grandstands, village, mountains, sea, minimap, 4 camera views.
 - **Procedural noise:** layered value noise, fBm and ridged noise shape the grass and sand colours, coastal dunes, shoreline, mountain ridges, boulders, shrubs, ocean ripples, shore foam and sky clouds.
-- **Normal maps:** seamless normal maps are generated at startup from tileable noise. They add surface bumps to the asphalt, the grass and sand, the boulders, and two scrolling layers of wavelets on the ocean.
+- **Normal, roughness and ambient occlusion maps:** seamless maps are generated at startup from tileable noise. Normal maps add surface bumps to the asphalt, grass and sand, boulders and two scrolling layers of ocean wavelets. Roughness maps vary how polished or matte each surface looks, and AO maps darken crevices.
+- **HDRI sky:** a procedural high dynamic range equirectangular sky (gradient, HDR sun, noise clouds, stars) is used as the visible sky, as image-based lighting and for car paint reflections.
+- **Planar reflection:** the ocean reflects the real scene (mountains, lighthouse, boats, sky) through a mirrored camera rendered into a texture, on the high quality preset.
+- **Soft shadows:** VSM shadow maps with a wide blur give soft penumbras around the car and scenery.
+- **Post-processing:** screen-space ambient occlusion, subtle bloom, volumetric sun shafts, camera motion blur, a teal-orange colour grade with vignette and film grain, and FXAA. Ambient occlusion and motion blur switch off on the low quality preset.
+- **Subsurface scattering:** a shader patch lets warm low sunlight wrap around and shine through thin surfaces: palm fronds, bushes, cypress trees and hot-air balloon fabric.
+- **Atmospheric particles:** sunlit dust motes, drifting glowing embers and soft sea mist around the island.
 - **PC and mobile:** keyboard controls on PC, on-screen pedals and steering on touch screens, responsive layout in landscape and portrait.
 - **Synthesized sound:** engine, tyres, wind, gate beeps and collisions, made with the Web Audio API.
 - **Saved progress:** best lap time for each car and your settings are kept in the browser.
@@ -63,6 +69,11 @@ src/world.js      island terrain, sea, sky, village, lighting
 src/noise.js      procedural value noise, fBm and ridged noise (JS and GLSL)
 src/normalMaps.js seamless normal maps built from tileable noise
 src/fx.js         tyre smoke, dust, skid marks, sparks
+src/postfx.js     post-processing: AO, bloom, god rays, motion blur, colour grade, FXAA
+src/hdriSky.js    procedural HDRI sky and environment map
+src/waterReflection.js  planar reflection for the ocean
+src/subsurface.js fake subsurface scattering / translucency for foliage and fabric
+src/ambientParticles.js  dust motes, embers and sea mist particles
 src/audio.js      Web Audio synthesized sound
 src/styles.css    interface styles for desktop, mobile landscape and portrait
 ```
