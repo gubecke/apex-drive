@@ -17,24 +17,26 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Import source archive and clean bootstrap files
+      - name: Import Apex Drive source archive
+        env:
+          ARCHIVE_URL: "https://tmpfiles.org/dl/1798489864.1667e7fa4162276c/w0A3E3nDDRti/apex-src.tar.xz"
+          ARCHIVE_SHA256: "5a36ac1b08917ad4411d5f01d52f1b76a7f9fbd690dad836e5f9364eb3c4c3aa"
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           if [ ! -f index.html ]; then
-            shopt -s nullglob
-            files=(payload-*.b64)
-            if [ ${#files[@]} -eq 0 ]; then
-              echo "No payload files in this commit. Nothing to do."
-              exit 0
-            fi
-            cat "${files[@]}" | tr -d '\n\r ' | base64 -d > /tmp/apex-src.tar.xz
+            ok=0
+            for i in 1 2 3; do
+              if curl -fsSL --retry 3 --retry-delay 2 "$ARCHIVE_URL" -o /tmp/apex-src.tar.xz; then ok=1; break; fi
+              sleep 3
+            done
+            if [ "$ok" != "1" ]; then echo "Archive download failed"; exit 1; fi
+            echo "$ARCHIVE_SHA256  /tmp/apex-src.tar.xz" | sha256sum -c -
             tar -xJf /tmp/apex-src.tar.xz -C .
             echo "Extracted files:"
             find . -type f -not -path './.git/*' | sort
           fi
-          rm -f payload-*.b64 .github/workflows/import-source.yml
-          rmdir .github/workflows .github 2>/dev/null || true
+          rm -rf .github
           if [ -n "$(git status --porcelain)" ]; then
             git add -A
             git commit -m "Import Apex Drive source code"
