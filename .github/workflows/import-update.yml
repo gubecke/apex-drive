@@ -1,0 +1,28 @@
+name: Import update
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  import:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+      - name: Download and extract archive
+        run: |
+          curl -fsSL "https://tmpfiles.org/dl/1798583930.97f9774978dc8941/wEADp6XIokK6/apex-drive-update.tar.xz" -o /tmp/update.tar.xz
+          ls -la /tmp/update.tar.xz
+          tar -xJf /tmp/update.tar.xz -C .
+          ls public src/cups.js
+      - name: Commit and push
+        run: |
+          git config user.name "gubecke"
+          git config user.email "147843743+gubecke@users.noreply.github.com"
+          git add -A README.md index.html src public
+          git commit -m "Add cups, multi-car duels, free roam jobs and traffic, upgrades, PWA and more detailed cars and world"
+          git push origin HEAD:main
