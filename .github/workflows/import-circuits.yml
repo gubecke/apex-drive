@@ -16,7 +16,7 @@ jobs:
       - name: Download and verify archive
         run: |
           set -euo pipefail
-          curl -fsSL -o /tmp/apex.tar.xz "https://tmpfiles.org/dl/wGAVE8Q96c5W/apex-circuits.tar.xz"
+          curl -fsSL -o /tmp/apex.tar.xz "https://tmpfiles.org/dl/1798533056.f3cdf1d7029f2cd8/wGAVE8Q96c5W/apex-circuits.tar.xz"
           echo "e1ec6f28b5f4fda456d74e5166510a1d6dbdb83456f96eae7f59988b08bb5284  /tmp/apex.tar.xz" | sha256sum -c -
           if [ -f src/circuits.js ]; then echo "already imported"; exit 0; fi
           tar -xJf /tmp/apex.tar.xz -C .
