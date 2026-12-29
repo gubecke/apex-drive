@@ -22,8 +22,11 @@ import { GamepadInput } from './gamepad.js';
 import { AutoPerfMonitor } from './autoperf.js';
 import { IslandGoals } from './goals.js';
 import { RivalCar, createLapTracker } from './rival.js';
-import { ProgressStore, PREMIUM_PAINTS } from './progression.js';
+import { ProgressStore, PREMIUM_PAINTS, UPGRADES, applyUpgrades } from './progression.js';
 import { CIRCUITS, DEFAULT_CIRCUIT_ID, getCircuit, getCircuitRuntime, targetsFor, goalLayoutFor, circuitOutline } from './circuits.js';
+import { CUPS, getCup, getCupIndex, getCupEntry, cupProgress, isCupUnlocked, nextRoundIndex, recordCupRound, normalizeCupSave, AI_NAMES } from './cups.js';
+import { TrafficSystem } from './traffic.js';
+import { FreeTasks, taskLayoutFor } from './tasks.js';
 import { clamp, damp, formatTime, smoothstep } from './utils.js';
 
 const FIXED_STEP = 1 / 60;
@@ -31,6 +34,44 @@ const GAUGE_MAX = 280;
 const STORAGE_SETTINGS = 'apexdrive.settings.v1';
 const STORAGE_BEST = 'apexdrive.best.v1';
 const STORAGE_GOALS = 'apexdrive.goals.v1';
+const STORAGE_CUPS = 'apexdrive.cups.v1';
+const STORAGE_TASKS = 'apexdrive.tasks.v1';
+const SECTORS_PREFIX = 'apexdrive.sectors.v1.';
+
+// Rival grid: one car per slot beside and behind the player's grid box.
+const RIVAL_ROSTER = [
+  { specId: 'bandit', paint: 0x24324f, name: 'BANDIT' },
+  { specId: 'vortex', paint: 0x17a7be, name: 'VORTEX' },
+  { specId: 'vipera', paint: 0x8f1420, name: 'VIPERA' },
+];
+const RIVAL_GRID_SLOTS = [
+  { s: -9, lateral: -2.2 },
+  { s: -15.5, lateral: 2.2 },
+  { s: -15.5, lateral: -2.2 },
+];
+const RIVAL_DIFFICULTY = { easy: 0.93, normal: 1.0, hard: 1.055 };
+const RIVAL_SPREAD = [1.0, 0.965, 0.93];
+
+const DEFAULT_KEYS = {
+  throttle: 'KeyW',
+  brake: 'KeyS',
+  left: 'KeyA',
+  right: 'KeyD',
+  handbrake: 'Space',
+  camera: 'KeyC',
+  reset: 'KeyR',
+  pause: 'KeyP',
+};
+const KEY_ACTIONS = [
+  { id: 'throttle', label: 'Accelerate' },
+  { id: 'brake', label: 'Brake / reverse' },
+  { id: 'left', label: 'Steer left' },
+  { id: 'right', label: 'Steer right' },
+  { id: 'handbrake', label: 'Handbrake' },
+  { id: 'camera', label: 'Change camera' },
+  { id: 'reset', label: 'Reset to track' },
+  { id: 'pause', label: 'Pause' },
+];
 
 const $ = (id) => document.getElementById(id);
 const nextFrame = () => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
@@ -76,23 +117,56 @@ const defaultSettings = {
   tc: true,
   shake: true,
   touch: isTouchDevice,
+  autoGas: isTouchDevice,
   quality: isTouchDevice && (navigator.hardwareConcurrency || 8) <= 4 ? 'low' : 'high',
   car: 0,
   paints: {},
   camera: 0,
   music: true,
+  musicTrack: 0,
+  musicVolume: 0.85,
+  sfxVolume: 1,
+  ambient: true,
+  ambientVolume: 0.85,
+  laps: 1,
+  rivals: 2,
+  rivalDifficulty: 'normal',
+  hudSize: 'normal',
+  keys: { ...DEFAULT_KEYS },
   circuit: DEFAULT_CIRCUIT_ID,
 };
 
-const settings = { ...defaultSettings, ...loadJSON(STORAGE_SETTINGS, {}) };
-settings.paints = { ...(loadJSON(STORAGE_SETTINGS, {}).paints || {}) };
+const loadedSettings = loadJSON(STORAGE_SETTINGS, {});
+const settings = { ...defaultSettings, ...loadedSettings };
+settings.paints = { ...(loadedSettings.paints || {}) };
 settings.car = clamp(Number(settings.car) || 0, 0, CAR_SPECS.length - 1);
 settings.camera = clamp(Number(settings.camera) || 0, 0, CAMS.length - 1);
 settings.quality = settings.quality === 'low' ? 'low' : 'high';
 settings.touch = !!settings.touch;
+settings.autoGas = settings.autoGas !== false;
 settings.music = settings.music !== false;
+settings.laps = [1, 3, 5].includes(Number(settings.laps)) ? Number(settings.laps) : 1;
+settings.rivals = [1, 2, 3].includes(Number(settings.rivals)) ? Number(settings.rivals) : 2;
+settings.rivalDifficulty = ['easy', 'normal', 'hard'].includes(settings.rivalDifficulty) ? settings.rivalDifficulty : 'normal';
+settings.hudSize = ['small', 'normal', 'large'].includes(settings.hudSize) ? settings.hudSize : 'normal';
+settings.musicTrack = clamp(Math.floor(Number(settings.musicTrack) || 0), 0, 2);
+settings.musicVolume = clamp(Number.isFinite(Number(settings.musicVolume)) ? Number(settings.musicVolume) : 0.85, 0, 1);
+settings.sfxVolume = clamp(Number.isFinite(Number(settings.sfxVolume)) ? Number(settings.sfxVolume) : 1, 0, 1);
+settings.ambientVolume = clamp(Number.isFinite(Number(settings.ambientVolume)) ? Number(settings.ambientVolume) : 0.85, 0, 1);
+settings.ambient = settings.ambient !== false;
+settings.keys = { ...DEFAULT_KEYS };
+if (loadedSettings.keys && typeof loadedSettings.keys === 'object') {
+  for (const action of Object.keys(DEFAULT_KEYS)) {
+    const code = loadedSettings.keys[action];
+    if (typeof code === 'string' && code.length > 0 && code.length < 40) settings.keys[action] = code;
+  }
+}
 if (!CIRCUITS.some((c) => c.id === settings.circuit)) settings.circuit = DEFAULT_CIRCUIT_ID;
 const bestTimes = loadJSON(STORAGE_BEST, {});
+const cupSave = normalizeCupSave(loadJSON(STORAGE_CUPS, {}));
+const saveCups = () => saveJSON(STORAGE_CUPS, cupSave);
+const tasksStorageKey = (cid = circuitId) => `${STORAGE_TASKS}.${cid}`;
+const sectorsStorageKey = (carId, cid = circuitId) => `${SECTORS_PREFIX}${cid}.${carId}`;
 const saveSettings = () => saveJSON(STORAGE_SETTINGS, settings);
 const saveBest = () => saveJSON(STORAGE_BEST, bestTimes);
 // Best times and ghosts are stored per circuit. The original Sunset Circuit
@@ -124,12 +198,20 @@ let padFrame = null;
 let perfMonitor = null;
 let autoPerfDone = false;
 let goals = null;
+let tasks = null;
+let traffic = null;
 let rival = null;
+let rivals = [];
 let lapTracker = null;
 let ghostView = null;
 let ghostData = null;
 let ghostRecorder = null;
 let runSplits = [];
+let cupSession = null; // { cupId, roundIndex } while a cup round is active
+let resultsPrimary = 'again'; // 'again' | 'nextRound' | 'cupStandings'
+let remapAction = null; // key action id waiting for a new key, or null
+let resetArmTimer = 0;
+let resetArmed = false;
 let wakeLock = null;
 let rotateDismissed = false;
 let car = null;
@@ -149,6 +231,16 @@ let countdownShown = null;
 let goDisplayTimer = 0;
 let startLightsTimer = 0;
 let nextGate = 1;
+let lapsTotal = 1;
+let lapIndex = 0;
+let lapStartTime = 0;
+let lapSplits = new Array(GATE_COUNT).fill(null);
+let lapTimes = [];
+let bestLapRun = Infinity;
+let bestLapRunSectors = null;
+let runNewBest = false;
+let rivalFinishOrder = [];
+let rivalFinishedFlags = [];
 let topSpeed = 0;
 let styleTotal = 0;
 let wrongWayTimer = 0;
@@ -170,7 +262,7 @@ let camInit = false;
 let menuOrbit = 0;
 
 let keys = new Set();
-const touchInput = { left: false, right: false, gas: false, brake: false, handbrake: false };
+const touchInput = { left: false, right: false, gas: false, brake: false, handbrake: false, steer: 0 };
 let throttleSmoothed = 0;
 let brakeSmoothed = 0;
 let steerSmoothed = 0;
@@ -305,6 +397,49 @@ function cacheUI() {
     touchGas: $('touch-gas'),
     touchBrake: $('touch-brake'),
     touchHandbrake: $('touch-handbrake'),
+    touchSteerStrip: $('touch-steer-strip'),
+    touchSteerThumb: $('touch-steer-thumb'),
+    // Cup select
+    btnCup: $('btn-cup'),
+    cupSelect: $('cup-select'),
+    cupGrid: $('cup-grid'),
+    cupCurrentName: $('cup-current-name'),
+    btnCupClose: $('btn-cup-close'),
+    // Menu quick setup
+    setLaps: $('set-laps'),
+    setRivals: $('set-rivals'),
+    setSkill: $('set-skill'),
+    // Pause extras
+    setSfxVol: $('set-sfx-vol'),
+    setMusicVol: $('set-music-vol'),
+    setAmbient: $('set-ambient'),
+    setRadioNext: $('set-radio-next'),
+    radioName: $('radio-name'),
+    setAutoGas: $('set-autogas'),
+    setHudSmall: $('set-hud-small'),
+    setHudNormal: $('set-hud-normal'),
+    setHudLarge: $('set-hud-large'),
+    btnControls: $('btn-controls'),
+    controls: $('controls'),
+    controlsModal: document.querySelector('.controls-modal'),
+    keyList: $('key-list'),
+    btnControlsClose: $('btn-controls-close'),
+    btnControlsDone: $('btn-controls-done'),
+    btnKeysReset: $('btn-keys-reset'),
+    btnResetProgress: $('btn-reset-progress'),
+    resetProgressLabel: $('reset-progress-label'),
+    // Results extras
+    rowBestLap: $('row-bestlap'),
+    resultsBestLap: $('results-bestlap'),
+    resultsSectors: $('results-sectors'),
+    btnAgainLabel: $('btn-again-label'),
+    // Free roam task counters
+    fgDeliv: $('fg-deliv'),
+    fgPhotos: $('fg-photos'),
+    // Garage upgrades
+    upgradeList: $('upgrade-list'),
+    upgradeBank: $('upgrade-bank'),
+    duelCopyLabel: $('duel-copy-label'),
   };
 }
 
@@ -415,7 +550,11 @@ async function boot() {
     fx = new FX(scene);
     audio = new RaceAudio();
     audio.setMuted(settings.muted);
+    audio.setVolume(settings.sfxVolume);
+    audio.setAmbientVolume(settings.ambient ? settings.ambientVolume : 0);
     music = new MusicEngine();
+    music.setVolume(settings.musicVolume);
+    music.setTrack(settings.musicTrack);
     progress = new ProgressStore();
     padInput = new GamepadInput();
     perfMonitor = new AutoPerfMonitor();
@@ -434,22 +573,43 @@ async function boot() {
 
     createSelectedCar();
     try {
-      const rivalSpec = CAR_SPECS.find((s) => s.id === 'bandit') || CAR_SPECS[0];
-      rival = new RivalCar(scene, track, {
-        spec: rivalSpec,
-        paintHex: 0x24324f,
-        quality: settings.quality,
-        options: { cruiseKmh: circuitRuntime.rival.cruiseKmh },
+      rivals = RIVAL_ROSTER.map((entry) => {
+        const spec = CAR_SPECS.find((s) => s.id === entry.specId) || CAR_SPECS[0];
+        const r = new RivalCar(scene, track, {
+          spec,
+          paintHex: entry.paint,
+          quality: settings.quality,
+          options: { cruiseKmh: circuitRuntime.rival.cruiseKmh },
+        });
+        r.setVisible(false);
+        return r;
       });
-      rival.setVisible(false);
+      rival = rivals[0] || null;
       lapTracker = createLapTracker(track);
     } catch (err) {
       console.warn('Rival car unavailable:', err);
+      rivals = [];
       rival = null;
       lapTracker = null;
     }
+
+    try {
+      traffic = new TrafficSystem(scene, track, { quality: settings.quality });
+    } catch (err) {
+      console.warn('Traffic unavailable:', err);
+      traffic = null;
+    }
+    try {
+      tasks = new FreeTasks(scene, track, { quality: settings.quality, layout: taskLayoutFor(circuitId) });
+      tasks.loadSave(loadJSON(tasksStorageKey(), {}));
+      tasks.setActive(false);
+    } catch (err) {
+      console.warn('Free roam tasks unavailable:', err);
+      tasks = null;
+    }
     buildMinimap();
     buildCircuitCards();
+    buildCupCards();
     updateCircuitUI();
 
     wireEvents();
@@ -467,6 +627,7 @@ async function boot() {
     setLoader(100, 'READY');
     await nextFrame();
     hide(ui.loader);
+    registerServiceWorker();
 
     lastFrame = performance.now();
     requestAnimationFrame(frame);
@@ -511,13 +672,20 @@ function refreshGhostView() {
   }
 }
 
+// Base spec plus the upgrades bought for this car in the garage.
+function effectiveSpec(baseSpec) {
+  const levels = progress ? progress.getUpgrades(baseSpec.id) : null;
+  return applyUpgrades(baseSpec, levels);
+}
+
 function createSelectedCar() {
   if (car) {
     car.dispose();
     car = null;
   }
-  const spec = CAR_SPECS[settings.car];
-  const paint = currentPaintFor(spec);
+  const baseSpec = CAR_SPECS[settings.car];
+  const spec = effectiveSpec(baseSpec);
+  const paint = currentPaintFor(baseSpec);
   car = new Car({
     scene,
     world: physics,
@@ -538,7 +706,8 @@ function hexCss(hex) {
 }
 
 function updateGarageUI() {
-  const spec = CAR_SPECS[settings.car];
+  const baseSpec = CAR_SPECS[settings.car];
+  const spec = effectiveSpec(baseSpec);
   const idx = settings.car;
   setText(ui.carName, spec.name);
   setText(ui.carClass, spec.carClass);
@@ -603,10 +772,55 @@ function updateGarageUI() {
     });
   }
 
+  renderUpgradeList(baseSpec);
   updateStyleBankUI();
   const best = bestTimes[bestKey(spec.id)];
   setText(ui.menuBest, Number.isFinite(best) ? formatTime(best) : '--:--.--');
   setText(ui.menuTarget, formatTime(targetsFor(spec, circuitId).gold));
+}
+
+function renderUpgradeList(baseSpec) {
+  if (!ui.upgradeList) return;
+  ui.upgradeList.innerHTML = '';
+  const catalog = progress ? progress.getUpgradeCatalog(baseSpec.id) : [];
+  for (const u of catalog) {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = `upgrade-chip${u.maxed ? ' is-max' : ''}${u.affordable ? ' is-ready' : ''}`;
+    b.title = `${u.name} · ${u.desc} (level ${u.level} of ${u.maxLevel})`;
+    b.setAttribute(
+      'aria-label',
+      `${u.name}, level ${u.level} of ${u.maxLevel}${u.maxed ? ', fully upgraded' : `, next level costs ${u.cost} style points`}`
+    );
+    const pips = Array.from({ length: u.maxLevel }, (_, i) => `<i class="${i < u.level ? 'is-on' : ''}"></i>`).join('');
+    b.innerHTML = `<span class="up-name">${u.name}</span><span class="up-pips" aria-hidden="true">${pips}</span><span class="up-cost">${u.maxed ? 'MAX' : u.cost}</span>`;
+    b.addEventListener('click', () => {
+      unlockAudio();
+      clickUpgrade(u.id);
+    });
+    ui.upgradeList.appendChild(b);
+  }
+  if (ui.upgradeBank) setText(ui.upgradeBank, progress ? Math.floor(progress.styleBank).toLocaleString('en-US') : '0');
+}
+
+function clickUpgrade(id) {
+  if (!progress || !car) return;
+  const baseSpec = CAR_SPECS[settings.car];
+  const res = progress.buyUpgrade(baseSpec.id, id);
+  if (!res.ok) {
+    if (audio) audio.click();
+    if (res.reason === 'poor') toast(`NEED ${res.missing} MORE STYLE POINTS`, '', 1.6);
+    else if (res.reason === 'max') toast('FULLY UPGRADED', '', 1.2);
+    return;
+  }
+  if (audio) {
+    audio.click();
+    audio.checkpoint(1);
+  }
+  toast(`${res.upgrade.name} · LEVEL ${res.level}`, 'gold', 1.8);
+  if (res.unlocked && res.unlocked.length) announceUnlocked(res.unlocked);
+  createSelectedCar();
+  updateGarageUI();
 }
 
 function updateStyleBankUI() {
@@ -620,6 +834,7 @@ function announceUnlocked(list) {
     toast(`ACHIEVEMENT · ${a.name}${a.styleReward ? ` +${a.styleReward}` : ''}`, 'gold', 2.4);
   }
   updateStyleBankUI();
+  if (state === 'menu' && ui.upgradeBank && progress) setText(ui.upgradeBank, Math.floor(progress.styleBank).toLocaleString('en-US'));
 }
 
 function awardStyle(points, reason = '') {
@@ -686,14 +901,31 @@ function selectCar(direction) {
    Settings
    -------------------------------------------------------------------------- */
 
+function applyAudioSettings() {
+  if (audio) {
+    audio.setMuted(settings.muted);
+    audio.setVolume(settings.sfxVolume);
+    audio.setAmbientVolume(settings.ambient ? settings.ambientVolume : 0);
+  }
+  if (music) {
+    try {
+      music.setMuted(settings.muted);
+      music.setVolume(settings.musicVolume);
+      music.setTrack(settings.musicTrack);
+    } catch (err) {
+      /* Music is optional. */
+    }
+  }
+}
+
 function unlockAudio() {
   if (audio) {
-    if (!audio.ctx) audio.init().then(() => audio.resume());
+    if (!audio.ctx) audio.init().then(() => { audio.resume(); applyAudioSettings(); });
     else audio.resume();
   }
   if (music && settings.music) {
     music.start().then(() => {
-      if (music) music.setMuted(settings.muted);
+      applyAudioSettings();
     }).catch(() => {});
   }
 }
@@ -722,6 +954,183 @@ function toggleMusic() {
   } else {
     if (music) music.stop();
     toast('MUSIC OFF', '', 1.0);
+  }
+}
+
+function setSfxVolume(v) {
+  settings.sfxVolume = clamp(Number(v) || 0, 0, 1);
+  saveSettings();
+  if (audio) audio.setVolume(settings.sfxVolume);
+}
+
+function setMusicVolume(v) {
+  settings.musicVolume = clamp(Number(v) || 0, 0, 1);
+  saveSettings();
+  if (music) music.setVolume(settings.musicVolume);
+}
+
+function toggleAmbient() {
+  settings.ambient = !settings.ambient;
+  saveSettings();
+  if (audio) audio.setAmbientVolume(settings.ambient ? settings.ambientVolume : 0);
+  syncSettingsUI();
+  toast(settings.ambient ? 'COAST AMBIENCE ON' : 'COAST AMBIENCE OFF', '', 1.1);
+}
+
+function cycleRadio() {
+  if (!music) return;
+  let index = settings.musicTrack;
+  try {
+    const next = music.nextTrack();
+    index = clamp(Number.isFinite(music.trackIndex) ? music.trackIndex : Number(next), 0, 2);
+  } catch (err) {
+    index = (index + 1) % 3;
+    try { music.setTrack(index); } catch (err2) { /* ignore */ }
+  }
+  settings.musicTrack = index;
+  saveSettings();
+  if (settings.music) {
+    unlockAudio();
+    music.start().catch(() => {});
+  }
+  syncSettingsUI();
+  let name = 'RADIO';
+  try { name = music.trackName || name; } catch (err) { /* ignore */ }
+  toast(`RADIO · ${String(name).toUpperCase()}`, 'gold', 1.5);
+}
+
+function toggleAutoGas() {
+  settings.autoGas = !settings.autoGas;
+  saveSettings();
+  syncSettingsUI();
+  toast(settings.autoGas ? 'AUTO GAS ON' : 'AUTO GAS OFF', '', 1.1);
+}
+
+function applyHudSize() {
+  document.body.classList.toggle('hud-small', settings.hudSize === 'small');
+  document.body.classList.toggle('hud-large', settings.hudSize === 'large');
+}
+
+function setHudSize(size) {
+  settings.hudSize = ['small', 'normal', 'large'].includes(size) ? size : 'normal';
+  saveSettings();
+  applyHudSize();
+  syncSettingsUI();
+}
+
+function keyLabel(code) {
+  if (!code) return '—';
+  if (code.startsWith('Key')) return code.slice(3);
+  if (code.startsWith('Digit')) return code.slice(5);
+  if (code.startsWith('Numpad')) return `NUM ${code.slice(6)}`;
+  const map = {
+    Space: 'SPACE', ArrowUp: '↑', ArrowDown: '↓', ArrowLeft: '←', ArrowRight: '→',
+    ShiftLeft: 'L SHIFT', ShiftRight: 'R SHIFT', ControlLeft: 'L CTRL', ControlRight: 'R CTRL',
+    AltLeft: 'L ALT', AltRight: 'R ALT', Enter: 'ENTER', Tab: 'TAB', Backspace: 'BACKSPACE',
+    Escape: 'ESC', CapsLock: 'CAPS', Comma: ',', Period: '.', Slash: '/', Semicolon: ';',
+    Quote: "'", BracketLeft: '[', BracketRight: ']', Backslash: '\\', Minus: '-', Equal: '=', Backquote: '`',
+  };
+  return map[code] || String(code).toUpperCase();
+}
+
+const MODIFIER_CODES = new Set([
+  'ShiftLeft', 'ShiftRight', 'ControlLeft', 'ControlRight', 'AltLeft', 'AltRight', 'MetaLeft', 'MetaRight', 'CapsLock', 'Tab',
+]);
+
+function renderKeyList() {
+  if (!ui.keyList) return;
+  ui.keyList.innerHTML = '';
+  for (const action of KEY_ACTIONS) {
+    const row = document.createElement('div');
+    row.className = 'key-row';
+    const label = document.createElement('span');
+    label.textContent = action.label;
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = `key-cap${remapAction === action.id ? ' is-waiting' : ''}`;
+    btn.textContent = remapAction === action.id ? 'PRESS A KEY…' : keyLabel(settings.keys[action.id]);
+    btn.setAttribute('aria-label', `Change key for ${action.label}. Current key: ${keyLabel(settings.keys[action.id])}`);
+    btn.addEventListener('click', () => {
+      unlockAudio();
+      if (audio) audio.click();
+      remapAction = remapAction === action.id ? null : action.id;
+      renderKeyList();
+    });
+    row.append(label, btn);
+    ui.keyList.appendChild(row);
+  }
+}
+
+function assignKey(actionId, code) {
+  const old = settings.keys[actionId];
+  for (const other of Object.keys(settings.keys)) {
+    if (other !== actionId && settings.keys[other] === code) settings.keys[other] = old;
+  }
+  settings.keys[actionId] = code;
+  remapAction = null;
+  saveSettings();
+  renderKeyList();
+  if (audio) audio.click();
+  const action = KEY_ACTIONS.find((a) => a.id === actionId);
+  toast(`${action ? action.label.toUpperCase() : 'KEY'} · ${keyLabel(code)}`, '', 1.4);
+}
+
+function resetKeys() {
+  settings.keys = { ...DEFAULT_KEYS };
+  remapAction = null;
+  saveSettings();
+  renderKeyList();
+  toast('KEYS RESET', '', 1.1);
+}
+
+function openControls() {
+  remapAction = null;
+  renderKeyList();
+  show(ui.controls);
+}
+
+function closeControls() {
+  remapAction = null;
+  hide(ui.controls);
+}
+
+function disarmReset() {
+  resetArmed = false;
+  clearTimeout(resetArmTimer);
+  if (ui.resetProgressLabel) setText(ui.resetProgressLabel, 'RESET ALL DATA');
+  if (ui.btnResetProgress) ui.btnResetProgress.classList.remove('is-armed');
+}
+
+function clickResetProgress() {
+  if (!resetArmed) {
+    resetArmed = true;
+    if (ui.resetProgressLabel) setText(ui.resetProgressLabel, 'PRESS AGAIN TO ERASE');
+    if (ui.btnResetProgress) ui.btnResetProgress.classList.add('is-armed');
+    clearTimeout(resetArmTimer);
+    resetArmTimer = setTimeout(disarmReset, 4000);
+    return;
+  }
+  disarmReset();
+  try {
+    const doomed = [];
+    for (let i = 0; i < localStorage.length; i++) {
+      const k = localStorage.key(i);
+      if (k && k.startsWith('apexdrive.')) doomed.push(k);
+    }
+    for (const k of doomed) localStorage.removeItem(k);
+  } catch (err) {
+    /* Storage blocked: nothing to erase. */
+  }
+  window.location.reload();
+}
+
+function registerServiceWorker() {
+  if (!import.meta.env.PROD) return;
+  if (typeof navigator === 'undefined' || !('serviceWorker' in navigator)) return;
+  try {
+    navigator.serviceWorker.register('./sw.js').catch(() => {});
+  } catch (err) {
+    /* Offline support is optional. */
   }
 }
 
@@ -786,7 +1195,10 @@ function applyQuality(resize = true) {
   }
   if (car) car.setQuality(settings.quality);
   if (rival) rival.setQuality(settings.quality);
+  for (const r of rivals) r.setQuality(settings.quality);
   if (goals) goals.setQuality(settings.quality);
+  if (traffic) traffic.setQuality(settings.quality);
+  if (tasks) tasks.setQuality(settings.quality);
   if (fx) fx.setViewport(renderer.domElement.height);
   if (env && env.setQuality) env.setQuality(settings.quality);
   if (env && env.ambient) {
@@ -814,6 +1226,20 @@ function applyTouchMode() {
   updateRotateHint();
 }
 
+function syncMenuSetupUI() {
+  const mark = (root, attr, current) => {
+    if (!root) return;
+    root.querySelectorAll('button').forEach((b) => {
+      const on = String(b.dataset[attr]) === String(current);
+      b.classList.toggle('is-active', on);
+      b.setAttribute('aria-pressed', on ? 'true' : 'false');
+    });
+  };
+  mark(ui.setLaps, 'laps', settings.laps);
+  mark(ui.setRivals, 'rivals', settings.rivals);
+  mark(ui.setSkill, 'skill', settings.rivalDifficulty);
+}
+
 function syncSettingsUI() {
   ui.setSound.setAttribute('aria-checked', settings.muted ? 'false' : 'true');
   if (ui.setMusic) ui.setMusic.setAttribute('aria-checked', settings.music ? 'true' : 'false');
@@ -825,6 +1251,23 @@ function syncSettingsUI() {
   ui.setQLow.classList.toggle('is-active', settings.quality === 'low');
   ui.setQHigh.setAttribute('aria-pressed', settings.quality === 'high' ? 'true' : 'false');
   ui.setQLow.setAttribute('aria-pressed', settings.quality === 'low' ? 'true' : 'false');
+  if (ui.setSfxVol) ui.setSfxVol.value = String(Math.round(settings.sfxVolume * 100));
+  if (ui.setMusicVol) ui.setMusicVol.value = String(Math.round(settings.musicVolume * 100));
+  if (ui.setAmbient) ui.setAmbient.setAttribute('aria-checked', settings.ambient ? 'true' : 'false');
+  if (ui.setAutoGas) ui.setAutoGas.setAttribute('aria-checked', settings.autoGas ? 'true' : 'false');
+  if (ui.radioName) {
+    let name = ['SUNSET FM', 'NIGHT DRIVE', 'COAST RADIO'][settings.musicTrack] || 'SUNSET FM';
+    try { if (music && music.trackName) name = music.trackName; } catch (err) { /* ignore */ }
+    setText(ui.radioName, String(name).toUpperCase());
+  }
+  for (const [el, size] of [[ui.setHudSmall, 'small'], [ui.setHudNormal, 'normal'], [ui.setHudLarge, 'large']]) {
+    if (!el) continue;
+    const on = settings.hudSize === size;
+    el.classList.toggle('is-active', on);
+    el.setAttribute('aria-pressed', on ? 'true' : 'false');
+  }
+  applyHudSize();
+  syncMenuSetupUI();
 }
 
 /* --------------------------------------------------------------------------
@@ -839,7 +1282,12 @@ function resetControls() {
 }
 
 function releaseTouchInputs() {
-  for (const key of Object.keys(touchInput)) touchInput[key] = false;
+  for (const key of Object.keys(touchInput)) touchInput[key] = key === 'steer' ? 0 : false;
+  if (ui.touchSteerThumb) ui.touchSteerThumb.style.left = '50%';
+  if (ui.touchSteerStrip) {
+    ui.touchSteerStrip.classList.remove('is-active');
+    ui.touchSteerStrip.setAttribute('aria-valuenow', '0');
+  }
   if (!ui.touchUi) return;
   ui.touchUi.querySelectorAll('.touch-btn.is-pressed').forEach((b) => b.classList.remove('is-pressed'));
 }
@@ -865,11 +1313,17 @@ function readControls(dt) {
   let steerTarget = 0;
   let handbrake = false;
 
-  if (keys.has('KeyW') || keys.has('ArrowUp') || touchInput.gas) throttle = 1;
-  if (keys.has('KeyS') || keys.has('ArrowDown') || touchInput.brake) brake = 1;
-  if (keys.has('KeyA') || keys.has('ArrowLeft') || touchInput.left) steerTarget += 1;
-  if (keys.has('KeyD') || keys.has('ArrowRight') || touchInput.right) steerTarget -= 1;
-  if (keys.has('Space') || touchInput.handbrake) handbrake = true;
+  const binds = settings.keys;
+  if (keys.has(binds.throttle) || keys.has('ArrowUp') || touchInput.gas) throttle = 1;
+  if (keys.has(binds.brake) || keys.has('ArrowDown') || touchInput.brake) brake = 1;
+  if (keys.has(binds.left) || keys.has('ArrowLeft') || touchInput.left) steerTarget += 1;
+  if (keys.has(binds.right) || keys.has('ArrowRight') || touchInput.right) steerTarget -= 1;
+  if (Number.isFinite(touchInput.steer) && touchInput.steer !== 0) steerTarget += touchInput.steer;
+  if (keys.has(binds.handbrake) || touchInput.handbrake) handbrake = true;
+  // Touch auto gas: the car accelerates by itself unless the brake is held.
+  if (settings.autoGas && settings.touch && !touchInput.brake) {
+    throttle = Math.max(throttle, touchInput.gas ? 1 : 0.8);
+  }
   if (padFrame && padFrame.connected) {
     throttle = Math.max(throttle, clamp(padFrame.throttle || 0, 0, 1));
     brake = Math.max(brake, clamp(padFrame.brake || 0, 0, 1));
@@ -915,6 +1369,66 @@ function bindHoldButton(el, key) {
   el.addEventListener('pointercancel', () => setState(false));
   el.addEventListener('lostpointercapture', () => setState(false));
   el.addEventListener('contextmenu', (e) => e.preventDefault());
+}
+
+// Steering pad: press and slide left or right for analog steering. The steering
+// stays where the thumb stops and returns to centre when the finger lifts.
+function bindSteerStrip() {
+  const strip = ui.touchSteerStrip;
+  if (!strip) return;
+  let activeId = null;
+  let startX = 0;
+  const setThumb = (v) => {
+    const rect = strip.getBoundingClientRect();
+    if (rect.width <= 0) return;
+    const x = rect.width / 2 + v * (rect.width / 2 - 24);
+    if (ui.touchSteerThumb) ui.touchSteerThumb.style.left = `${x}px`;
+  };
+  const update = (e) => {
+    const rect = strip.getBoundingClientRect();
+    const range = Math.max(40, rect.width * 0.34);
+    const v = clamp((e.clientX - startX) / range, -1, 1);
+    touchInput.steer = Math.abs(v) < 0.06 ? 0 : v;
+    setThumb(v);
+    strip.setAttribute('aria-valuenow', String(Math.round(v * 100)));
+    if (ui.setTouch && ui.setTouch.getAttribute('aria-checked') !== 'true') {
+      settings.touch = true;
+      saveSettings();
+      syncSettingsUI();
+      applyTouchMode();
+    }
+  };
+  const release = (e) => {
+    if (activeId === null) return;
+    if (e && e.pointerId !== undefined && e.pointerId !== activeId) return;
+    activeId = null;
+    touchInput.steer = 0;
+    strip.classList.remove('is-active');
+    strip.setAttribute('aria-valuenow', '0');
+    if (ui.touchSteerThumb) ui.touchSteerThumb.style.left = '50%';
+  };
+  strip.addEventListener('pointerdown', (e) => {
+    e.preventDefault();
+    unlockAudio();
+    activeId = e.pointerId;
+    startX = e.clientX;
+    try {
+      strip.setPointerCapture(e.pointerId);
+    } catch (err) {
+      /* Capture is optional. */
+    }
+    strip.classList.add('is-active');
+    update(e);
+  });
+  strip.addEventListener('pointermove', (e) => {
+    if (activeId !== e.pointerId) return;
+    e.preventDefault();
+    update(e);
+  });
+  strip.addEventListener('pointerup', release);
+  strip.addEventListener('pointercancel', release);
+  strip.addEventListener('lostpointercapture', release);
+  strip.addEventListener('contextmenu', (e) => e.preventDefault());
 }
 
 function cycleCamera() {
@@ -1050,6 +1564,16 @@ function resetRaceState() {
   finishTimerFx = 0;
   duelGapMeters = 0;
   runSplits = [];
+  lapIndex = 0;
+  lapStartTime = 0;
+  lapSplits = new Array(GATE_COUNT).fill(null);
+  lapTimes = [];
+  bestLapRun = Infinity;
+  bestLapRunSectors = null;
+  runNewBest = false;
+  rivalFinishOrder = [];
+  rivalFinishedFlags = [];
+  resultsPrimary = 'again';
   hide(ui.splitDelta);
   resetDriftState();
   resetControls();
@@ -1066,6 +1590,8 @@ function enterMenu() {
   hide(ui.pause);
   hide(ui.help);
   hide(ui.circuitSelect);
+  if (ui.cupSelect) hide(ui.cupSelect);
+  closeControls();
   hide(ui.results);
   hide(ui.hud);
   hide(ui.countdown);
@@ -1074,6 +1600,7 @@ function enterMenu() {
   updateCircuitUI();
   cancelDrift();
   drift.pending = 0;
+  cupSession = null;
   if (car) {
     const pose = track.getStartPose();
     car.placeAt(pose.x, pose.z, pose.yaw);
@@ -1082,8 +1609,11 @@ function enterMenu() {
   if (env) env.resetCones();
   if (track) track.setStartLights(0, false);
   if (ghostView) ghostView.setVisible(false);
+  for (const r of rivals) r.setVisible(false);
   if (rival) rival.setVisible(false);
   if (goals) goals.setActive(false);
+  if (tasks) tasks.setActive(false);
+  if (traffic) traffic.setVisible(false);
   releaseWakeLock();
   hide(ui.duelChip);
   hide(ui.freeGoals);
@@ -1092,23 +1622,41 @@ function enterMenu() {
   camInit = false;
   applyTouchMode();
   updateGarageUI();
+  updateCupUI();
+}
+
+function cupRoundOf(cupId, roundIndex) {
+  const cup = getCup(cupId);
+  const idx = clamp(Math.floor(roundIndex), 0, cup.rounds.length - 1);
+  return { cup, roundIndex: idx, round: cup.rounds[idx] };
+}
+
+function activeRivalCount() {
+  if (mode === 'cup') return Math.min(2, rivals.length);
+  if (mode === 'duel') return Math.min(settings.rivals, rivals.length);
+  return 0;
 }
 
 function startRace(newMode) {
   if (!car) return;
-  mode = newMode === 'free' ? 'free' : newMode === 'duel' ? 'duel' : 'timeAttack';
+  mode = newMode === 'free' ? 'free' : newMode === 'duel' ? 'duel' : newMode === 'cup' ? 'cup' : 'timeAttack';
+  if (mode !== 'cup') cupSession = null;
+  const grid = mode === 'duel' || mode === 'cup';
   keys.clear();
   releaseTouchInputs();
   hide(ui.menu);
   hide(ui.pause);
   hide(ui.help);
   hide(ui.results);
+  hide(ui.circuitSelect);
+  if (ui.cupSelect) hide(ui.cupSelect);
+  closeControls();
   hide(ui.countdown);
   hide(ui.wrongWay);
   hide(ui.duelChip);
   show(ui.hud);
   ui.racePanel.classList.toggle('is-free', mode === 'free');
-  ui.racePanel.classList.toggle('is-duel', mode === 'duel');
+  ui.racePanel.classList.toggle('is-duel', grid);
   ui.navChip.classList.toggle('is-hidden', mode === 'free');
   ui.freeGoals.classList.toggle('is-hidden', mode !== 'free');
 
@@ -1122,26 +1670,56 @@ function startRace(newMode) {
   accumulator = 0;
   lastFrame = performance.now();
 
-  // Free roam goals
+  // Race length
+  if (mode === 'cup' && cupSession) {
+    const info = cupRoundOf(cupSession.cupId, cupSession.roundIndex);
+    cupSession = { cupId: info.cup.id, roundIndex: info.roundIndex };
+    lapsTotal = clamp(Math.floor(Number(info.round.laps) || 1), 1, 6);
+  } else if (mode === 'timeAttack') {
+    lapsTotal = settings.laps;
+  } else if (mode === 'duel') {
+    lapsTotal = 1;
+  } else {
+    lapsTotal = 0;
+  }
+
+  // Free roam goals, tasks and traffic
   if (goals) {
     goals.setActive(mode === 'free');
     if (mode === 'free') goals.resetSession();
   }
-
-  // Duel rival
-  if (rival) {
-    const duel = mode === 'duel';
-    rival.setVisible(duel);
-    if (duel) {
-      rival.reset();
-      if (lapTracker) lapTracker.reset(pose.x, pose.z);
-    }
+  if (tasks) {
+    tasks.setActive(mode === 'free');
+    if (mode === 'free') tasks.resetSession();
   }
+  if (traffic) {
+    traffic.setVisible(mode === 'free');
+    if (mode === 'free') traffic.reset(-9);
+  }
+
+  // Rival grid: 1-3 cars in Duel, always 2 in a cup round.
+  const count = activeRivalCount();
+  const diff = RIVAL_DIFFICULTY[settings.rivalDifficulty] ?? 1;
+  const baseCruise = circuitRuntime.rival.cruiseKmh;
+  rivals.forEach((r, i) => {
+    const on = i < count;
+    r.setVisible(on);
+    r.setQuality(settings.quality);
+    if (!on) return;
+    const slot = RIVAL_GRID_SLOTS[i] || RIVAL_GRID_SLOTS[RIVAL_GRID_SLOTS.length - 1];
+    r.motion.options.cruiseKmh = Math.round(baseCruise * diff * RIVAL_SPREAD[i] * 10) / 10;
+    r.motion.options.laps = lapsTotal || 1;
+    r.motion.options.startOffsetMeters = slot.s;
+    r.lateral = slot.lateral;
+    r.reset(slot.s);
+  });
+  rival = rivals[0] || null;
+  if (lapTracker) lapTracker.reset(pose.x, pose.z);
 
   // Time attack ghost recording + best ghost playback
   if (mode === 'timeAttack') {
     ghostRecorder = new GhostRecorder({ sampleRate: 20 });
-    runSplits = new Array(10).fill(null);
+    runSplits = new Array(GATE_COUNT).fill(null);
     ghostData = loadGhost(car.spec.id, circuitId);
   } else {
     ghostRecorder = null;
@@ -1244,56 +1822,7 @@ function resumeGame() {
   }
 }
 
-function finishRace() {
-  if (state !== 'playing' || mode !== 'timeAttack') return;
-  state = 'finished';
-  const finalTime = raceTime;
-  const spec = car.spec;
-  const key = bestKey(spec.id);
-  const previous = bestTimes[key];
-  const isNewBest = !Number.isFinite(previous) || finalTime < previous;
-  if (isNewBest) {
-    bestTimes[key] = finalTime;
-    saveBest();
-  }
-  // Finish ghost recording: a new best time becomes the ghost to chase.
-  runSplits[9] = finalTime;
-  if (isNewBest && ghostRecorder) {
-    const data = ghostRecorder.finish(finalTime, runSplits);
-    if (data) {
-      saveGhost(spec.id, data, circuitId);
-      ghostData = data;
-    }
-  }
-  const t = targetsFor(spec, circuitId);
-  let medal = 'finisher';
-  if (finalTime <= t.gold) medal = 'gold';
-  else if (finalTime <= t.silver) medal = 'silver';
-  else if (finalTime <= t.bronze) medal = 'bronze';
-
-  const medalBonus = medal === 'gold' ? 900 : medal === 'silver' ? 450 : medal === 'bronze' ? 200 : 80;
-  const bonus = 150 + medalBonus + (isNewBest ? 300 : 0);
-  awardStyle(bonus, 'race');
-  if (progress) {
-    const res = progress.recordRace({
-      mode: 'timeAttack',
-      time: finalTime,
-      medal,
-      newBest: isNewBest,
-      style: Math.floor(styleTotal),
-      won: false,
-    });
-    if (res && res.unlocked && res.unlocked.length) announceUnlocked(res.unlocked);
-  }
-
-  pendingResults = {
-    time: finalTime,
-    best: bestTimes[key],
-    isNewBest,
-    topSpeed,
-    style: Math.floor(styleTotal) + bonus,
-    medal,
-  };
+function endRaceCleanup() {
   resultsTimer = 1.4;
   goDisplayTimer = 0;
   hide(ui.countdown);
@@ -1312,30 +1841,236 @@ function finishRace() {
   if (audio) audio.finish();
 }
 
-function finishDuel(won) {
-  if (state !== 'playing' || mode !== 'duel') return;
+/** Sector durations (S1, S2, S3) from lap split times at gates 3, 6 and 10. */
+function sectorTimesFrom(splits, lapTime) {
+  const s1 = splits[2];
+  const s2 = splits[5];
+  if (!Number.isFinite(s1) || !Number.isFinite(s2) || s2 < s1) return null;
+  const out = [s1, s2 - s1, lapTime - s2];
+  if (out.some((v) => !Number.isFinite(v) || v < 0)) return null;
+  return out;
+}
+
+function loadSectorBest(specId) {
+  const data = loadJSON(sectorsStorageKey(specId), {});
+  const raw = Array.isArray(data.best) ? data.best : [];
+  const best = [0, 1, 2].map((i) => {
+    const v = Number(raw[i]);
+    return Number.isFinite(v) && v > 0 ? v : null;
+  });
+  const lap = Number(data.lap);
+  return { best, lap: Number.isFinite(lap) && lap > 0 ? lap : null };
+}
+
+function saveSectorBest(specId, data) {
+  saveJSON(sectorsStorageKey(specId), data);
+}
+
+/** Record one finished lap: best time, ghost, sector bests and run best lap. */
+function recordLap(specId, lapTime) {
+  if (Number.isFinite(lapTime) && lapTime > 0) lapTimes.push(lapTime);
+  const sectors = sectorTimesFrom(lapSplits, lapTime);
+  const key = bestKey(specId);
+  const previous = bestTimes[key];
+  const isNewBest = !Number.isFinite(previous) || lapTime < previous;
+  if (isNewBest) {
+    bestTimes[key] = lapTime;
+    saveBest();
+    if (ghostRecorder) {
+      const data = ghostRecorder.finish(lapTime, lapSplits);
+      if (data) {
+        saveGhost(specId, data, circuitId);
+        ghostData = data;
+      }
+    }
+    runNewBest = true;
+  }
+  let sectorBest = loadSectorBest(specId);
+  if (sectors) {
+    const nextBest = sectorBest.best.slice();
+    let changed = false;
+    for (let i = 0; i < 3; i++) {
+      const v = Math.round(sectors[i] * 1000) / 1000;
+      if (nextBest[i] == null || v < nextBest[i]) {
+        nextBest[i] = v;
+        changed = true;
+      }
+    }
+    if (changed || sectorBest.lap == null) {
+      sectorBest = { lap: sectorBest.lap == null ? Math.round(lapTime * 1000) / 1000 : sectorBest.lap, best: nextBest };
+      saveSectorBest(specId, sectorBest);
+    }
+  }
+  if (lapTime < bestLapRun) {
+    bestLapRun = lapTime;
+    bestLapRunSectors = sectors;
+  }
+  return { isNewBest, sectors, sectorBest };
+}
+
+/** Called when the car crosses the finish line: ends the run or starts the next lap. */
+function completeLap() {
+  if (!car) return;
+  const lapTime = raceTime - lapStartTime;
+  lapSplits[9] = lapTime;
+  const res = recordLap(car.spec.id, lapTime);
+  if (audio) audio.checkpoint(res.isNewBest ? 1 : 0.6);
+  if (lapIndex + 1 >= lapsTotal) {
+    finishRace();
+    return;
+  }
+  lapIndex += 1;
+  lapStartTime = raceTime;
+  lapSplits = new Array(GATE_COUNT).fill(null);
+  nextGate = 1;
+  ghostRecorder = new GhostRecorder({ sampleRate: 20 });
+  hide(ui.splitDelta);
+  toast(`LAP ${lapIndex + 1} / ${lapsTotal} · LAST ${formatTime(lapTime)}`, 'gold', 1.8);
+  haptic(24);
+  updateHudStatic();
+}
+
+function finishRace() {
+  if (state !== 'playing' || mode !== 'timeAttack') return;
   state = 'finished';
+  const spec = car.spec;
+  const key = bestKey(spec.id);
   const finalTime = raceTime;
-  const gapM = rival && lapTracker ? Math.abs(rival.s - lapTracker.meters) : duelGapMeters;
-  const rivalTime = rival && rival.finished ? rival.finishTime : null;
-  const bonus = won ? 1100 : 200;
-  awardStyle(bonus, 'duel');
+  const bestLap = Number.isFinite(bestLapRun) ? bestLapRun : finalTime;
+  const t = targetsFor(spec, circuitId);
+  let medal = 'finisher';
+  if (bestLap <= t.gold) medal = 'gold';
+  else if (bestLap <= t.silver) medal = 'silver';
+  else if (bestLap <= t.bronze) medal = 'bronze';
+
+  const medalBonus = medal === 'gold' ? 900 : medal === 'silver' ? 450 : medal === 'bronze' ? 200 : 80;
+  const lapsBonus = 120 * Math.max(0, lapsTotal - 1);
+  const bonus = 150 + medalBonus + (runNewBest ? 300 : 0) + lapsBonus;
+  awardStyle(bonus, 'race');
   if (progress) {
     const res = progress.recordRace({
-      mode: 'duel',
-      time: finalTime,
-      won: !!won,
-      medal: null,
-      newBest: false,
+      mode: 'timeAttack',
+      time: bestLap,
+      medal,
+      newBest: runNewBest,
       style: Math.floor(styleTotal),
+      won: false,
     });
     if (res && res.unlocked && res.unlocked.length) announceUnlocked(res.unlocked);
   }
+  const sectorBest = loadSectorBest(spec.id);
   pendingResults = {
-    duel: true,
-    won: !!won,
-    gap: gapM,
-    rivalTime,
+    time: finalTime,
+    best: bestTimes[key],
+    bestLap,
+    laps: lapsTotal,
+    lapTimes: lapTimes.slice(),
+    sectors: bestLapRunSectors,
+    sectorBest: sectorBest.best,
+    isNewBest: runNewBest,
+    topSpeed,
+    style: Math.floor(styleTotal) + bonus,
+    medal,
+  };
+  resultsPrimary = 'again';
+  endRaceCleanup();
+}
+
+/** Duel and cup races: the player against one to three kinematic rivals. */
+function finishGridRace(playerFinished) {
+  if (state !== 'playing' || (mode !== 'duel' && mode !== 'cup')) return;
+  state = 'finished';
+  const finalTime = raceTime;
+  const count = activeRivalCount();
+  const active = rivals.slice(0, count);
+
+  // Final order: finished cars first (by finish time), then by track progress.
+  const entries = [
+    {
+      key: 'player',
+      finished: !!playerFinished,
+      time: playerFinished ? finalTime : Infinity,
+      s: playerFinished ? Infinity : (lapTracker ? lapTracker.meters : 0),
+    },
+  ];
+  active.forEach((r, i) => {
+    entries.push({
+      key: `r${i}`,
+      finished: r.finished,
+      time: r.finished ? r.finishTime : Infinity,
+      s: r.finished ? Infinity : r.s,
+    });
+  });
+  entries.sort((a, b) => {
+    if (a.finished !== b.finished) return a.finished ? -1 : 1;
+    if (a.finished && b.finished) return a.time - b.time;
+    return b.s - a.s;
+  });
+  const pos = entries.findIndex((e) => e.key === 'player') + 1;
+  const field = entries.length;
+  const aiPos = active.map((_, i) => entries.findIndex((e) => e.key === `r${i}`) + 1);
+  const won = pos === 1;
+  const bestRivalTime = active.reduce((m, r) => (r.finished && r.finishTime > 0 ? Math.min(m, r.finishTime) : m), Infinity);
+  const nearestGap = active.length && lapTracker
+    ? Math.min(...active.map((r) => Math.abs(r.s - lapTracker.meters)))
+    : duelGapMeters;
+
+  let cupInfo = null;
+  let bonus = 0;
+  if (mode === 'cup' && cupSession) {
+    const info = cupRoundOf(cupSession.cupId, cupSession.roundIndex);
+    const rec = recordCupRound(cupSave, info.cup.id, info.roundIndex, { pos, time: finalTime, aiPositions: aiPos });
+    saveCups();
+    const prog = rec.progress;
+    bonus = 150 + (pos === 1 ? 500 : pos === 2 ? 250 : 100) + rec.reward;
+    awardStyle(bonus, 'cup');
+    if (progress) {
+      const res = progress.record('cup', { won: !!prog.champion });
+      if (res && res.unlocked && res.unlocked.length) announceUnlocked(res.unlocked);
+    }
+    cupInfo = {
+      cupId: info.cup.id,
+      cupName: info.cup.name,
+      roundIndex: info.roundIndex,
+      rounds: info.cup.rounds.length,
+      pos,
+      field,
+      points: rec.candidate ? rec.candidate.points : 0,
+      improved: rec.improved,
+      standings: prog.standings,
+      rank: prog.rank,
+      complete: prog.complete,
+      champion: prog.champion,
+      reward: rec.reward,
+      completedNow: rec.completedNow,
+      nextRound: nextRoundIndex(rec.entry),
+    };
+    updateCupUI();
+  } else {
+    bonus = won ? 1100 : pos === 2 ? 450 : 250;
+    awardStyle(bonus, 'duel');
+    if (progress) {
+      const res = progress.recordRace({
+        mode: 'duel',
+        time: finalTime,
+        won: !!won,
+        medal: null,
+        newBest: false,
+        style: Math.floor(styleTotal),
+      });
+      if (res && res.unlocked && res.unlocked.length) announceUnlocked(res.unlocked);
+    }
+  }
+
+  pendingResults = {
+    grid: true,
+    duel: mode === 'duel',
+    cup: cupInfo,
+    won,
+    pos,
+    field,
+    gap: nearestGap,
+    rivalTime: Number.isFinite(bestRivalTime) ? bestRivalTime : null,
     time: finalTime,
     best: bestTimes[bestKey(car.spec.id)],
     isNewBest: false,
@@ -1343,53 +2078,92 @@ function finishDuel(won) {
     style: Math.floor(styleTotal) + bonus,
     medal: won ? 'gold' : 'finisher',
   };
-  resultsTimer = 1.4;
-  goDisplayTimer = 0;
-  hide(ui.countdown);
-  hide(ui.wrongWay);
-  hide(ui.duelChip);
-  hide(ui.splitDelta);
-  wrongWayTimer = 0;
-  wrongWayVisible = false;
-  keys.clear();
-  releaseTouchInputs();
-  resetControls();
-  cancelDrift();
-  hitCooldown = 0;
-  releaseWakeLock();
-  applyTouchMode();
-  if (audio) audio.finish();
+  endRaceCleanup();
+}
+
+function ordinal(n) {
+  const v = n % 100;
+  if (v >= 11 && v <= 13) return `${n}TH`;
+  return `${n}${['TH', 'ST', 'ND', 'RD'][n % 10] || 'TH'}`;
 }
 
 function showResults() {
   const r = pendingResults;
   if (!r) return;
   const spec = car.spec;
-  const duel = !!r.duel;
-  setText(ui.resultsKicker, duel ? 'DUEL COMPLETE' : 'TIME ATTACK COMPLETE');
-  setText(ui.resultsTitle, duel ? (r.won ? 'VICTORY' : 'DEFEATED') : circuit.name);
-  setText(ui.resultsTime, formatTime(r.time));
-  ui.resultsNewBest.classList.toggle('is-hidden', duel ? false : !r.isNewBest);
-  if (duel) {
-    let note = r.won ? 'YOU BEAT THE RIVAL' : 'THE RIVAL WON';
-    if (r.won && r.rivalTime == null) note = `YOU BEAT THE RIVAL · ${Math.max(1, Math.round(r.gap))} M AHEAD`;
-    else if (!r.won && r.rivalTime != null) note = `RIVAL TIME ${formatTime(r.rivalTime)}`;
-    setText(ui.resultsNewBest, note);
-  } else {
-    setText(ui.resultsNewBest, 'NEW PERSONAL BEST');
+  const grid = !!r.grid;
+  const cup = r.cup || null;
+  let kicker = 'TIME ATTACK COMPLETE';
+  let title = circuit.name;
+  let note = 'NEW PERSONAL BEST';
+  let noteVisible = !grid && r.isNewBest;
+  if (grid) {
+    if (cup) {
+      kicker = `CUP · R${cup.roundIndex + 1}/${cup.rounds} · ${cup.cupName}`;
+      if (cup.complete && cup.champion) title = 'CUP CHAMPION';
+      else if (cup.complete) title = 'CUP COMPLETE';
+      else title = r.pos === 1 ? 'VICTORY' : `${ordinal(r.pos)} PLACE`;
+      note = `P${r.pos} OF ${r.field} · +${cup.points} PTS`;
+      if (cup.complete) note += ` · ${ordinal(cup.rank)} OVERALL${cup.reward > 0 ? ` · +${cup.reward} STYLE` : ''}`;
+      noteVisible = true;
+    } else {
+      kicker = `DUEL · ${r.field}-CAR RACE`;
+      title = r.won ? 'VICTORY' : `${ordinal(r.pos)} PLACE`;
+      note = r.won ? `YOU BEAT ${r.field - 1} RIVAL${r.field > 2 ? 'S' : ''}` : `P${r.pos} OF ${r.field} · RIVAL WON`;
+      if (!r.won && r.rivalTime != null) note = `P${r.pos} OF ${r.field} · WINNING TIME ${formatTime(r.rivalTime)}`;
+      noteVisible = true;
+    }
   }
+  setText(ui.resultsKicker, kicker);
+  setText(ui.resultsTitle, title);
+  setText(ui.resultsTime, formatTime(r.time));
+  ui.resultsNewBest.classList.toggle('is-hidden', !noteVisible);
+  if (noteVisible) setText(ui.resultsNewBest, note);
   setText(ui.resultsBest, formatTime(r.best));
   ui.resultsSpeed.innerHTML = `${Math.round(r.topSpeed)} <small>KM/H</small>`;
   setText(ui.resultsStyle, r.style.toLocaleString('en-US'));
   setText(ui.resultsCar, spec.name);
+  const showBestLap = !grid && r.laps > 1;
+  if (ui.rowBestLap) ui.rowBestLap.classList.toggle('is-hidden', !showBestLap);
+  if (showBestLap) setText(ui.resultsBestLap, formatTime(r.bestLap));
+  if (ui.resultsSectors) {
+    if (!grid && Array.isArray(r.sectors) && r.sectors.length === 3) {
+      const best = Array.isArray(r.sectorBest) ? r.sectorBest : [null, null, null];
+      ui.resultsSectors.innerHTML = r.sectors
+        .map((v, i) => {
+          const isBest = best[i] != null && Number.isFinite(v) && v <= best[i] + 0.0005;
+          return `<span${isBest ? ' class="is-best"' : ''}>S${i + 1} ${v.toFixed(2)}</span>`;
+        })
+        .join('');
+      ui.resultsSectors.classList.remove('is-hidden');
+    } else {
+      ui.resultsSectors.classList.add('is-hidden');
+      ui.resultsSectors.innerHTML = '';
+    }
+  }
   const targets = targetsFor(spec, circuitId);
   setText(ui.resultsGold, targets.gold.toFixed(2));
   setText(ui.resultsSilver, targets.silver.toFixed(2));
   setText(ui.resultsBronze, targets.bronze.toFixed(2));
-  if (ui.resultsTargets) ui.resultsTargets.classList.toggle('is-hidden', duel);
+  if (ui.resultsTargets) ui.resultsTargets.classList.toggle('is-hidden', grid);
   const medalClass = r.medal === 'gold' ? 'medal' : `medal ${r.medal}`;
-  ui.resultsMedal.className = duel ? 'medal is-hidden' : medalClass;
-  if (!duel) setText(ui.medalLabel, r.medal === 'finisher' ? 'FINISHER' : r.medal.toUpperCase());
+  ui.resultsMedal.className = grid ? 'medal is-hidden' : medalClass;
+  if (!grid) setText(ui.medalLabel, r.medal === 'finisher' ? 'FINISHER' : r.medal.toUpperCase());
+  if (grid && cup) {
+    if (cup.complete) {
+      resultsPrimary = 'cupStandings';
+      setText(ui.btnAgainLabel, 'CUP STANDINGS');
+    } else if (cup.nextRound >= 0) {
+      resultsPrimary = 'nextRound';
+      setText(ui.btnAgainLabel, 'NEXT ROUND');
+    } else {
+      resultsPrimary = 'again';
+      setText(ui.btnAgainLabel, 'RACE AGAIN');
+    }
+  } else {
+    resultsPrimary = 'again';
+    setText(ui.btnAgainLabel, 'RACE AGAIN');
+  }
   hide(ui.pause);
   show(ui.results);
   hide(ui.touchUi);
@@ -1397,7 +2171,7 @@ function showResults() {
 
 function showSplitDelta(gateIndex) {
   if (!ui.splitDelta) return;
-  const delta = ghostSplitDelta(ghostData, gateIndex, raceTime);
+  const delta = ghostSplitDelta(ghostData, gateIndex, raceTime - lapStartTime);
   if (delta === null || delta === undefined) {
     hide(ui.splitDelta);
     return;
@@ -1502,20 +2276,21 @@ function updateRaceStep(dt, near, postVel) {
   if (v.speedKmh > topSpeed) topSpeed = v.speedKmh;
 
   // Ghost recording (time attack only): sample the car pose about 20 times a second.
+  // Time is relative to the current lap so a multi-lap run records every lap.
   if (ghostRecorder && mode === 'timeAttack') {
-    ghostRecorder.addSample(raceTime, pos.x, pos.y, pos.z, v.getYaw());
+    ghostRecorder.addSample(raceTime - lapStartTime, pos.x, pos.y, pos.z, v.getYaw());
   }
 
-  // Gate progression (time attack and duel)
-  if (mode === 'timeAttack' || mode === 'duel') {
+  // Gate progression (time attack, duel and cup)
+  if (mode === 'timeAttack' || mode === 'duel' || mode === 'cup') {
     const gate = gateObjects[nextGate % GATE_COUNT];
     const dx = pos.x - gate.x;
     const dz = pos.z - gate.z;
     const d2 = dx * dx + dz * dz;
     if (d2 < 11.5 * 11.5) {
       if (nextGate === 0) {
-        if (mode === 'duel') finishDuel(true);
-        else finishRace();
+        if (mode === 'timeAttack') completeLap();
+        else finishGridRace(true);
         return;
       }
       const passed = nextGate;
@@ -1528,6 +2303,7 @@ function updateRaceStep(dt, near, postVel) {
       haptic(passed === 9 ? 35 : 16);
       if (mode === 'timeAttack') {
         runSplits[passed - 1] = raceTime;
+        lapSplits[passed - 1] = raceTime - lapStartTime;
         showSplitDelta(passed);
       }
       nextGate = (passed + 1) % GATE_COUNT;
@@ -1536,12 +2312,23 @@ function updateRaceStep(dt, near, postVel) {
     }
   }
 
-  // Duel rival: follows the circuit; if it reaches the finish first the duel is lost.
-  if (mode === 'duel' && rival) {
-    if (lapTracker) lapTracker.update(pos.x, pos.z);
-    rival.update(dt, time, lapTracker ? { meters: lapTracker.meters } : null);
-    if (rival.finished && state === 'playing') {
-      finishDuel(false);
+  // Grid rivals: follow the circuit and record when each one finishes.
+  if ((mode === 'duel' || mode === 'cup') && lapTracker) {
+    lapTracker.update(pos.x, pos.z);
+    const count = activeRivalCount();
+    const playerMeters = lapTracker.meters;
+    for (let i = 0; i < count; i++) {
+      const r = rivals[i];
+      if (!r) continue;
+      r.update(dt, time, { meters: playerMeters });
+      if (r.finished && !rivalFinishedFlags[i]) {
+        rivalFinishedFlags[i] = true;
+        rivalFinishOrder.push(i);
+      }
+    }
+    // When every rival has crossed the line, the player is last: end the race.
+    if (count > 0 && rivalFinishOrder.length >= count) {
+      finishGridRace(false);
       return;
     }
   }
@@ -1659,6 +2446,7 @@ function handleGoalEvents(events) {
       if (audio) audio.checkpoint(clamp(e.count / Math.max(1, e.total), 0, 1));
       haptic(24);
       awardStyle(150, 'coin');
+      styleTotal += 150;
       toast(e.allCollected ? `ALL ${e.total} SUN COINS COLLECTED` : `SUN COIN ${e.count} / ${e.total}`, 'gold', 1.5);
       if (progress) {
         const r = progress.record('coin', { collected: e.count, total: e.total });
@@ -1672,6 +2460,7 @@ function handleGoalEvents(events) {
       changed = true;
       if (e.completed) {
         awardStyle(250, 'zone');
+        styleTotal += 250;
         if (audio) audio.checkpoint(1);
         toast(`DRIFT ZONE CLEARED · ${e.name} +${Math.round(e.score)}`, 'green', 1.9);
       } else if (e.isNewBest) {
@@ -1685,7 +2474,9 @@ function handleGoalEvents(events) {
       changed = true;
       const kmh = Math.round(e.speedKmh);
       if (e.isNewBest) {
-        awardStyle(e.grade === 'gold' ? 300 : e.grade === 'silver' ? 180 : 90, 'trap');
+        const trapPts = e.grade === 'gold' ? 300 : e.grade === 'silver' ? 180 : 90;
+        awardStyle(trapPts, 'trap');
+        styleTotal += trapPts;
         const tone = e.grade === 'gold' ? 'gold' : e.grade === 'silver' || e.grade === 'bronze' ? 'green' : '';
         toast(`SPEED TRAP · ${e.name} · ${kmh} KM/H`, tone, 1.9);
         if (e.grade === 'gold' || e.grade === 'silver') haptic(20);
@@ -1697,6 +2488,91 @@ function handleGoalEvents(events) {
     }
   }
   if (changed) saveJSON(goalsStorageKey(), goals.getSave());
+}
+
+function updateTasksStep(dt) {
+  if (!tasks || !car || state !== 'playing' || mode !== 'free') return;
+  const pos = car.body.translation();
+  const v = car.vehicle;
+  const near = track.nearest(pos.x, pos.z);
+  const events = tasks.update(dt, time, {
+    x: pos.x,
+    y: pos.y,
+    z: pos.z,
+    yaw: v.getYaw(),
+    speedKmh: v.speedKmh,
+    near,
+  });
+  if (events && events.length) handleTaskEvents(events);
+}
+
+function handleTaskEvents(events) {
+  let changed = false;
+  for (const e of events) {
+    if (!e || !e.type) continue;
+    if (e.type === 'deliveryPickup') {
+      if (audio) audio.checkpoint(0.3);
+      haptic(20);
+      toast(`DELIVERY PICKED UP · ${e.name} · ${Math.ceil(e.limit)} S`, 'gold', 1.7);
+    } else if (e.type === 'deliveryDone') {
+      changed = true;
+      awardStyle(e.reward, 'delivery');
+      styleTotal += e.reward;
+      if (audio) audio.checkpoint(1);
+      haptic(30);
+      toast(`${e.name} DELIVERED · ${e.time.toFixed(1)} S · +${e.reward}`, 'green', 2.0);
+      if (e.allDone) toast('ALL DELIVERIES COMPLETE', 'gold', 2.0);
+      if (progress) {
+        const r = progress.record('delivery', {});
+        if (r && r.unlocked && r.unlocked.length) announceUnlocked(r.unlocked);
+      }
+    } else if (e.type === 'deliveryFail') {
+      toast(`DELIVERY MISSED · ${e.name}`, '', 1.4);
+    } else if (e.type === 'photoDone') {
+      changed = true;
+      awardStyle(e.reward, 'photo');
+      styleTotal += e.reward;
+      if (audio) audio.checkpoint(0.9);
+      haptic(24);
+      toast(`PHOTO TAKEN · ${e.name} · +${e.reward}`, 'green', 2.0);
+      if (e.allDone) toast('ALL PHOTOS TAKEN', 'gold', 2.0);
+      if (progress) {
+        const r = progress.record('photo', {});
+        if (r && r.unlocked && r.unlocked.length) announceUnlocked(r.unlocked);
+      }
+    }
+  }
+  if (changed && tasks) saveJSON(tasksStorageKey(), tasks.getSave());
+}
+
+function updateTrafficStep(dt) {
+  if (!traffic || !car || state !== 'playing' || mode !== 'free') return;
+  const pos = car.body.translation();
+  const v = car.vehicle;
+  const events = traffic.update(dt, time, { x: pos.x, z: pos.z, speed: v.planarSpeed });
+  if (!events || !events.length) return;
+  for (const e of events) {
+    if (!e || e.type !== 'hit') continue;
+    const imp = clamp(e.strength, 0.25, 1) * car.spec.mass * 2.4;
+    try {
+      car.body.applyImpulse({ x: e.nx * imp, y: 0, z: e.nz * imp }, true);
+    } catch (err) {
+      /* Physics body may be busy. */
+    }
+    fx.sparkBurst(e.x + (Math.random() - 0.5), 0.55, e.z + (Math.random() - 0.5), 8, 0.6 + e.strength * 0.4);
+    shakeImpulse = Math.min(1.2, shakeImpulse + e.strength * 0.8);
+    if (audio) audio.collision(e.strength);
+    if (padInput) padInput.rumble(Math.min(0.85, 0.3 + e.strength * 0.5), 90);
+    haptic(25 + e.strength * 35);
+    if (e.strength > 0.6) cancelDrift();
+  }
+}
+
+function updateFreeStep(dt) {
+  if (state !== 'playing' || mode !== 'free') return;
+  updateGoalsStep(dt);
+  updateTasksStep(dt);
+  updateTrafficStep(dt);
 }
 
 /* --------------------------------------------------------------------------
@@ -1740,7 +2616,7 @@ function frame(now) {
   if (ghostView) {
     let showGhost = false;
     if (ghostData && mode === 'timeAttack' && (state === 'playing' || state === 'paused')) {
-      const gp = ghostPoseAt(ghostData, raceTime);
+      const gp = ghostPoseAt(ghostData, raceTime - lapStartTime);
       if (gp) {
         ghostView.setPose(gp.x, gp.y, gp.z, gp.yaw);
         showGhost = true;
@@ -1759,7 +2635,7 @@ function frame(now) {
 
   updateCamera(dt);
 
-  const gateMode = state === 'menu' ? 'free' : mode;
+  const gateMode = state === 'menu' ? 'free' : mode === 'cup' ? 'timeAttack' : mode;
   track.updateGates(dt, time, gateMode, nextGate);
 
   if (car) {
@@ -1775,7 +2651,7 @@ function frame(now) {
     if (car) music.setIntensity(clamp(car.vehicle.planarSpeed / 60, 0, 1));
   }
 
-  if (state === 'playing' && mode === 'free') updateGoalsStep(dt);
+  if (state === 'playing' && mode === 'free') updateFreeStep(dt);
 
   // Auto quality: drop to low graphics once if the high preset runs too slowly.
   if (perfMonitor && !autoPerfDone) {
@@ -1910,11 +2786,19 @@ function updateCamera(dt) {
 function updateHudStatic() {
   if (!ui.hudMode) return;
   const free = mode === 'free';
-  setText(ui.hudMode, free ? 'FREE ROAM' : mode === 'duel' ? 'DUEL · RIVAL' : 'TIME ATTACK');
+  let label = 'TIME ATTACK';
+  if (free) label = 'FREE ROAM';
+  else if (mode === 'duel') label = `DUEL · ${activeRivalCount() + 1}-CAR RACE`;
+  else if (mode === 'cup' && cupSession) {
+    const info = cupRoundOf(cupSession.cupId, cupSession.roundIndex);
+    label = `CUP · R${info.roundIndex + 1}/${info.cup.rounds.length}`;
+  }
+  if (!free && lapsTotal > 1) label += ` · LAP ${lapIndex + 1}/${lapsTotal}`;
+  setText(ui.hudMode, label);
   setText(ui.hudCpLabel, free ? 'TIMER' : 'CHECKPOINT');
   setText(ui.hudCp, free ? 'OFF' : `${nextGate % GATE_COUNT || GATE_COUNT} / 10`);
   ui.racePanel.classList.toggle('is-free', free);
-  ui.racePanel.classList.toggle('is-duel', mode === 'duel');
+  ui.racePanel.classList.toggle('is-duel', mode === 'duel' || mode === 'cup');
 }
 
 let lastShiftState = '';
@@ -1936,8 +2820,9 @@ function updateHUD(dt) {
     const atFinish = nextGate % GATE_COUNT === 0;
     setText(ui.hudCpLabel, atFinish ? 'FINISH' : 'CHECKPOINT');
     setText(ui.hudCp, `${atFinish ? 10 : nextGate} / 10`);
-    const progress = atFinish ? 90 : (nextGate - 1) * 10;
-    const w = `${progress}%`;
+    const lapProgress = atFinish ? 90 : (nextGate - 1) * 10;
+    const overall = lapsTotal > 1 ? (lapIndex * 100 + lapProgress) / lapsTotal : lapProgress;
+    const w = `${clamp(overall, 0, 100).toFixed(1)}%`;
     if (ui.hudProgress.style.width !== w) ui.hudProgress.style.width = w;
   }
 
@@ -2003,16 +2888,37 @@ function updateHUD(dt) {
     ui.navChip.classList.add('is-hidden');
   }
 
-  // Duel gap chip
+  // Grid position chip (Duel and Cup)
   if (ui.duelChip) {
-    if (mode === 'duel' && rival && lapTracker && state !== 'finished') {
+    if ((mode === 'duel' || mode === 'cup') && lapTracker && state !== 'finished' && activeRivalCount() > 0) {
       if (ui.duelChip.classList.contains('is-hidden')) show(ui.duelChip);
-      const gap = rival.s - lapTracker.meters; // positive = rival ahead
-      duelGapMeters = gap;
-      const playerAhead = gap < 0;
-      setText(ui.duelPos, playerAhead ? 'P1' : 'P2');
-      ui.duelPos.classList.toggle('is-lead', playerAhead);
-      setText(ui.duelGap, `${playerAhead ? '+' : '−'}${Math.abs(Math.round(gap))} m`);
+      const count = activeRivalCount();
+      const active = rivals.slice(0, count);
+      const pm = lapTracker.meters;
+      let pos = 1;
+      let aheadGap = Infinity;
+      let behindGap = Infinity;
+      for (const r of active) {
+        if (r.finished) pos += 1;
+        else if (r.s > pm) {
+          pos += 1;
+          aheadGap = Math.min(aheadGap, r.s - pm);
+        } else {
+          behindGap = Math.min(behindGap, pm - r.s);
+        }
+      }
+      const field = count + 1;
+      setText(ui.duelPos, `P${pos}/${field}`);
+      ui.duelPos.classList.toggle('is-lead', pos === 1);
+      if (pos > 1) {
+        duelGapMeters = Number.isFinite(aheadGap) ? aheadGap : 0;
+        setText(ui.duelCopyLabel, 'GAP AHEAD');
+        setText(ui.duelGap, Number.isFinite(aheadGap) ? `−${Math.max(0, Math.round(aheadGap))} m` : '—');
+      } else {
+        duelGapMeters = Number.isFinite(behindGap) ? -behindGap : 0;
+        setText(ui.duelCopyLabel, 'LEAD');
+        setText(ui.duelGap, `+${Number.isFinite(behindGap) ? Math.max(0, Math.round(behindGap)) : 0} m`);
+      }
     } else if (!ui.duelChip.classList.contains('is-hidden')) {
       hide(ui.duelChip);
     }
@@ -2030,9 +2936,19 @@ function updateHUD(dt) {
       for (const t of gs.traps) if (t.best > 0) trapsDone++;
       setText(ui.fgZones, `${zonesDone}/${gs.zones.length}`);
       setText(ui.fgTraps, `${trapsDone}/${gs.traps.length}`);
+      const ts = tasks ? tasks.state : null;
+      if (ui.fgDeliv) {
+        setText(ui.fgDeliv, ts ? `${ts.deliveriesDone}/${ts.deliveryTotal}` : '0/3');
+        setText(ui.fgPhotos, ts ? `${ts.photosDone}/${ts.photoTotal}` : '0/3');
+      }
       const liveZone = gs.zones.find((z) => z.active);
-      if (liveZone) {
-        setText(ui.fgLive, `${liveZone.name} · ${Math.floor(liveZone.score)} / ${liveZone.target}`);
+      let liveText = '';
+      if (liveZone) liveText = `${liveZone.name} · ${Math.floor(liveZone.score)} / ${liveZone.target}`;
+      else if (ts && ts.carrying) liveText = `${ts.activeJob} · ${Math.ceil(ts.remaining)} S LEFT`;
+      else if (ts && ts.photoName) liveText = `${ts.photoName} · HOLD STILL ${Math.round(ts.photoHold * 100)}%`;
+      else if (ts && ts.activeJob) liveText = `${ts.activeJob} · PICK UP`;
+      if (liveText) {
+        setText(ui.fgLive, liveText);
         show(ui.fgLive);
       } else {
         hide(ui.fgLive);
@@ -2178,18 +3094,34 @@ function drawMinimap() {
     ctx.stroke();
   }
 
-  // Rival marker (duel)
-  if (mode === 'duel' && rival && rival.group && rival.group.visible) {
-    const rp = rival.position;
-    const rx0 = rp.x * s + ox;
-    const ry0 = rp.z * s + oy;
-    ctx.beginPath();
-    ctx.arc(rx0, ry0, 6, 0, Math.PI * 2);
-    ctx.fillStyle = '#67d8ff';
-    ctx.fill();
-    ctx.lineWidth = 2;
-    ctx.strokeStyle = '#06131f';
-    ctx.stroke();
+  // Rival markers (Duel and Cup)
+  if (mode === 'duel' || mode === 'cup') {
+    const count = activeRivalCount();
+    const colors = ['#67d8ff', '#ff8fb3', '#c7a2ff'];
+    for (let i = 0; i < count; i++) {
+      const r = rivals[i];
+      if (!r || !r.group || !r.group.visible) continue;
+      const rp = r.position;
+      const rx0 = rp.x * s + ox;
+      const ry0 = rp.z * s + oy;
+      ctx.beginPath();
+      ctx.arc(rx0, ry0, 6, 0, Math.PI * 2);
+      ctx.fillStyle = colors[i % colors.length];
+      ctx.fill();
+      ctx.lineWidth = 2;
+      ctx.strokeStyle = '#06131f';
+      ctx.stroke();
+    }
+  }
+
+  // Slow traffic dots (Free Roam)
+  if (mode === 'free' && traffic && traffic.group && traffic.group.visible) {
+    for (const c of traffic.cars) {
+      ctx.beginPath();
+      ctx.arc(c.x * s + ox, c.z * s + oy, 3.4, 0, Math.PI * 2);
+      ctx.fillStyle = 'rgba(170,225,255,0.85)';
+      ctx.fill();
+    }
   }
 
   // Car arrow
@@ -2234,7 +3166,7 @@ function updateCircuitUI() {
   if (ui.helpLead) {
     setText(
       ui.helpLead,
-      `Race through all 10 gates on the ${pretty} and cross the finish gantry. The clock starts when the lights turn green. Free Roam removes the timer so you can learn the track and chase drift style points.`
+      `Race through all 10 gates on the ${pretty} and cross the finish gantry. Pick 1, 3 or 5 laps for Time Attack. Duel and Cup races start on a grid with up to three rivals. Free Roam has no timer: collect Sun Coins, clear drift zones, run deliveries, stop at photo spots and watch for slow traffic.`
     );
   }
   document.title = `Apex Drive — ${pretty}`;
@@ -2333,6 +3265,134 @@ function selectCircuit(id) {
 }
 
 /* --------------------------------------------------------------------------
+   Cup select and championship
+   -------------------------------------------------------------------------- */
+
+function nextOpenCupIndex() {
+  for (let i = 0; i < CUPS.length; i++) {
+    if (!isCupUnlocked(cupSave, i)) return Math.max(0, i - 1);
+    const entry = getCupEntry(cupSave, CUPS[i].id);
+    if (!cupProgress(CUPS[i], entry).complete) return i;
+  }
+  return CUPS.length - 1;
+}
+
+function updateCupUI() {
+  if (!ui.cupCurrentName) return;
+  const idx = clamp(nextOpenCupIndex(), 0, CUPS.length - 1);
+  const cup = CUPS[idx];
+  const prog = cupProgress(cup, getCupEntry(cupSave, cup.id));
+  let label = cup.name;
+  if (prog.complete) label = `${cup.name} · ${prog.champion ? 'CHAMPION' : 'DONE'}`;
+  setText(ui.cupCurrentName, label);
+}
+
+function buildCupCards() {
+  if (!ui.cupGrid) return;
+  ui.cupGrid.innerHTML = '';
+  for (const cup of CUPS) {
+    const card = document.createElement('div');
+    card.className = 'cup-card';
+    card.dataset.cup = cup.id;
+    card.style.setProperty('--accent', cup.accent || '#ffb347');
+    ui.cupGrid.appendChild(card);
+  }
+  refreshCupCards();
+}
+
+function refreshCupCards() {
+  if (!ui.cupGrid) return;
+  let prevName = '';
+  CUPS.forEach((cup, index) => {
+    const card = ui.cupGrid.querySelector(`.cup-card[data-cup="${cup.id}"]`);
+    if (!card) return;
+    const unlocked = index === 0 || isCupUnlocked(cupSave, index);
+    const entry = getCupEntry(cupSave, cup.id);
+    const prog = cupProgress(cup, entry);
+    card.classList.toggle('is-locked', !unlocked);
+    card.classList.toggle('is-complete', prog.complete);
+    card.classList.toggle('is-champion', prog.champion);
+    const status = !unlocked ? 'LOCKED' : prog.champion ? 'CHAMPION' : prog.complete ? 'COMPLETE' : `${prog.done}/${prog.total} ROUNDS`;
+    const standings = prog.standings
+      .map((s) => `<span class="cup-standing${s.player ? ' is-you' : ''}"><b>${s.name}</b><i>${s.points}</i></span>`)
+      .join('');
+    const rounds = cup.rounds
+      .map((round, ri) => {
+        const c = getCircuit(round.circuit);
+        const r = entry.rounds[ri];
+        const rt = getCircuitRuntime(round.circuit);
+        const result = r ? `P${r.pos} · +${r.points}` : unlocked ? 'RACE' : '—';
+        return (
+          `<button type="button" class="cup-round${r ? ' is-done' : ''}" data-round="${ri}"${unlocked ? '' : ' disabled'}>` +
+          `<span class="cup-round-no">R${ri + 1}</span>` +
+          `<span class="cup-round-name">${c.name}<small>${Math.round(rt.length)} M · ${round.laps} LAP${round.laps > 1 ? 'S' : ''}</small></span>` +
+          `<span class="cup-round-result">${result}</span>` +
+          `</button>`
+        );
+      })
+      .join('');
+    const lockNote = !unlocked ? `<p class="cup-lock">FINISH THE ${prevName} TO UNLOCK</p>` : '';
+    const nextIdx = nextRoundIndex(entry);
+    const actionLabel = !unlocked ? 'LOCKED' : prog.complete ? 'REPLAY CUP' : prog.done > 0 ? 'CONTINUE CUP' : 'START CUP';
+    const nextRound = !unlocked ? 0 : nextIdx >= 0 ? nextIdx : 0;
+    card.innerHTML =
+      `<div class="cup-head">` +
+        `<div><span class="cup-tag">${cup.tag}</span><h3>${cup.name}</h3></div>` +
+        `<span class="cup-status">${status}</span>` +
+      `</div>` +
+      `<p class="cup-blurb">${cup.blurb}</p>` +
+      `<div class="cup-standings">${standings}</div>` +
+      `<div class="cup-rounds">${rounds}</div>` +
+      lockNote +
+      `<div class="cup-foot">` +
+        `<span class="cup-reward">WINNER +${cup.reward.champion} STYLE</span>` +
+        `<button type="button" class="btn btn-ghost btn-sm cup-start"${unlocked ? '' : ' disabled'}><span class="btn-copy"><strong>${actionLabel}</strong></span></button>` +
+      `</div>`;
+    if (unlocked) {
+      card.querySelectorAll('.cup-round').forEach((b) => {
+        b.addEventListener('click', () => {
+          unlockAudio();
+          if (audio) audio.click();
+          startCupRound(cup.id, Number(b.dataset.round));
+        });
+      });
+      const startBtn = card.querySelector('.cup-start');
+      if (startBtn) {
+        startBtn.addEventListener('click', () => {
+          unlockAudio();
+          if (audio) audio.click();
+          startCupRound(cup.id, nextRound);
+        });
+      }
+    }
+    prevName = cup.name;
+  });
+}
+
+function openCupSelect() {
+  if (!ui.cupSelect) return;
+  refreshCupCards();
+  show(ui.cupSelect);
+}
+
+function closeCupSelect() {
+  if (ui.cupSelect) hide(ui.cupSelect);
+}
+
+function startCupRound(cupId, roundIndex) {
+  if (!car) return;
+  const info = cupRoundOf(cupId, roundIndex);
+  const cupIndex = getCupIndex(info.cup.id);
+  if (!isCupUnlocked(cupSave, cupIndex)) {
+    toast(`FINISH THE ${CUPS[Math.max(0, cupIndex - 1)].name} FIRST`, '', 1.6);
+    return;
+  }
+  cupSession = { cupId: info.cup.id, roundIndex: info.roundIndex };
+  closeCupSelect();
+  startRace('cup');
+}
+
+/* --------------------------------------------------------------------------
    Events
    -------------------------------------------------------------------------- */
 
@@ -2363,6 +3423,13 @@ function wireEvents() {
       if (e.target === ui.circuitSelect) closeCircuitSelect();
     });
   }
+  bindClick(ui.btnCup, openCupSelect);
+  bindClick(ui.btnCupClose, closeCupSelect);
+  if (ui.cupSelect) {
+    ui.cupSelect.addEventListener('click', (e) => {
+      if (e.target === ui.cupSelect) closeCupSelect();
+    });
+  }
   bindClick(ui.btnHelp, () => show(ui.help));
   bindClick(ui.btnHelpX, () => hide(ui.help));
   bindClick(ui.btnHelpClose, () => hide(ui.help));
@@ -2383,7 +3450,22 @@ function wireEvents() {
   document.addEventListener('webkitfullscreenchange', syncFullscreenUI);
   syncFullscreenUI();
 
-  bindClick(ui.btnAgain, () => startRace(mode === 'duel' ? 'duel' : 'timeAttack'));
+  bindClick(ui.btnAgain, () => {
+    if (resultsPrimary === 'nextRound' && cupSession) {
+      const info = cupRoundOf(cupSession.cupId, cupSession.roundIndex);
+      const next = nextRoundIndex(getCupEntry(cupSave, info.cup.id));
+      startCupRound(info.cup.id, next >= 0 ? next : info.roundIndex);
+    } else if (resultsPrimary === 'cupStandings' && cupSession) {
+      enterMenu();
+      openCupSelect();
+    } else if (mode === 'duel') {
+      startRace('duel');
+    } else if (mode === 'cup') {
+      startRace(cupSession ? 'cup' : 'timeAttack');
+    } else {
+      startRace('timeAttack');
+    }
+  });
   bindClick(ui.btnResultsFree, () => startRace('free'));
   bindClick(ui.btnResultsMenu, enterMenu);
 
@@ -2408,11 +3490,74 @@ function wireEvents() {
   });
   bindClick(ui.setQHigh, () => setQuality('high'));
   bindClick(ui.setQLow, () => setQuality('low'));
+  bindClick(ui.setAmbient, toggleAmbient);
+  bindClick(ui.setRadioNext, cycleRadio);
+  bindClick(ui.setAutoGas, toggleAutoGas);
+  bindClick(ui.setHudSmall, () => setHudSize('small'));
+  bindClick(ui.setHudNormal, () => setHudSize('normal'));
+  bindClick(ui.setHudLarge, () => setHudSize('large'));
+  bindClick(ui.btnControls, openControls);
+  bindClick(ui.btnControlsClose, closeControls);
+  bindClick(ui.btnControlsDone, closeControls);
+  bindClick(ui.btnKeysReset, resetKeys);
+  bindClick(ui.btnResetProgress, clickResetProgress);
 
-  // Overlay backdrop clicks (clicking outside the modal closes help, not pause).
+  // Volume sliders (live preview while dragging).
+  if (ui.setSfxVol) {
+    ui.setSfxVol.addEventListener('input', () => setSfxVolume(Number(ui.setSfxVol.value) / 100));
+    ui.setSfxVol.addEventListener('change', () => {
+      unlockAudio();
+      if (audio) audio.click();
+    });
+  }
+  if (ui.setMusicVol) {
+    ui.setMusicVol.addEventListener('input', () => setMusicVolume(Number(ui.setMusicVol.value) / 100));
+  }
+
+  // Menu quick setup: Time Attack laps, Duel rivals and rival skill.
+  if (ui.setLaps) {
+    ui.setLaps.querySelectorAll('button').forEach((b) =>
+      bindClick(b, () => {
+        const v = Number(b.dataset.laps);
+        settings.laps = [1, 3, 5].includes(v) ? v : 1;
+        saveSettings();
+        syncMenuSetupUI();
+        toast(`TIME ATTACK · ${settings.laps} LAP${settings.laps > 1 ? 'S' : ''}`, '', 1.1);
+      })
+    );
+  }
+  if (ui.setRivals) {
+    ui.setRivals.querySelectorAll('button').forEach((b) =>
+      bindClick(b, () => {
+        const v = Number(b.dataset.rivals);
+        settings.rivals = [1, 2, 3].includes(v) ? v : 2;
+        saveSettings();
+        syncMenuSetupUI();
+        toast(`DUEL · ${settings.rivals} RIVAL${settings.rivals > 1 ? 'S' : ''}`, '', 1.1);
+      })
+    );
+  }
+  if (ui.setSkill) {
+    ui.setSkill.querySelectorAll('button').forEach((b) =>
+      bindClick(b, () => {
+        const v = b.dataset.skill;
+        settings.rivalDifficulty = ['easy', 'normal', 'hard'].includes(v) ? v : 'normal';
+        saveSettings();
+        syncMenuSetupUI();
+        toast(`RIVAL SKILL · ${settings.rivalDifficulty.toUpperCase()}`, '', 1.1);
+      })
+    );
+  }
+
+  // Overlay backdrop clicks (clicking outside the modal closes it).
   ui.help.addEventListener('click', (e) => {
     if (e.target === ui.help) hide(ui.help);
   });
+  if (ui.controls) {
+    ui.controls.addEventListener('click', (e) => {
+      if (e.target === ui.controls) closeControls();
+    });
+  }
 
   // Touch driving buttons
   bindHoldButton(ui.touchLeft, 'left');
@@ -2420,30 +3565,34 @@ function wireEvents() {
   bindHoldButton(ui.touchGas, 'gas');
   bindHoldButton(ui.touchBrake, 'brake');
   bindHoldButton(ui.touchHandbrake, 'handbrake');
+  bindSteerStrip();
 
   // First interaction anywhere wakes the audio context.
   window.addEventListener('pointerdown', unlockAudio, { capture: true, passive: true });
   window.addEventListener('keydown', unlockAudio, { capture: true });
 
-  // Keyboard
-  const gameKeys = new Set([
-    'ArrowUp',
-    'ArrowDown',
-    'ArrowLeft',
-    'ArrowRight',
-    'Space',
-    'KeyW',
-    'KeyA',
-    'KeyS',
-    'KeyD',
-  ]);
+  // Keyboard. Driving keys come from settings.keys, so the controls overlay
+  // can remap them. The arrow keys always drive and Esc always pauses.
+  const isDriveKey = (code) => code.startsWith('Arrow') || Object.values(settings.keys).includes(code);
   window.addEventListener('keydown', (e) => {
-    const racing = state === 'playing' || state === 'countdown';
-    if (e.repeat) {
-      if (racing && gameKeys.has(e.code)) e.preventDefault();
+    if (remapAction) {
+      if (MODIFIER_CODES.has(e.code)) return;
+      e.preventDefault();
+      if (e.code === 'Escape') {
+        remapAction = null;
+        renderKeyList();
+        return;
+      }
+      assignKey(remapAction, e.code);
       return;
     }
-    if (racing && gameKeys.has(e.code)) e.preventDefault();
+    const racing = state === 'playing' || state === 'countdown';
+    const driveKey = isDriveKey(e.code);
+    if (e.repeat) {
+      if (racing && driveKey) e.preventDefault();
+      return;
+    }
+    if (racing && driveKey) e.preventDefault();
 
     if (e.code === 'KeyF') {
       toggleFullscreen();
@@ -2454,7 +3603,11 @@ function wireEvents() {
       return;
     }
     if (e.code === 'Escape') {
-      if (ui.circuitSelect && !ui.circuitSelect.classList.contains('is-hidden')) {
+      if (ui.controls && !ui.controls.classList.contains('is-hidden')) {
+        closeControls();
+      } else if (ui.cupSelect && !ui.cupSelect.classList.contains('is-hidden')) {
+        closeCupSelect();
+      } else if (ui.circuitSelect && !ui.circuitSelect.classList.contains('is-hidden')) {
         closeCircuitSelect();
       } else if (!ui.help.classList.contains('is-hidden')) {
         hide(ui.help);
@@ -2465,21 +3618,26 @@ function wireEvents() {
       }
       return;
     }
-    if (e.code === 'KeyP') {
+    if (e.code === settings.keys.pause) {
       if (racing) pauseGame();
       else if (state === 'paused') resumeGame();
       return;
     }
-    if (e.code === 'KeyC') {
+    if (e.code === settings.keys.camera) {
       if (racing || state === 'finished') cycleCamera();
       return;
     }
-    if (e.code === 'KeyR') {
+    if (e.code === settings.keys.reset) {
       if (state === 'playing') resetCarToTrack();
       return;
     }
     if (e.code === 'Enter') {
-      if (state === 'menu' && ui.help.classList.contains('is-hidden') && ui.circuitSelect && ui.circuitSelect.classList.contains('is-hidden')) {
+      const overlaysOpen =
+        !ui.help.classList.contains('is-hidden') ||
+        (ui.circuitSelect && !ui.circuitSelect.classList.contains('is-hidden')) ||
+        (ui.cupSelect && !ui.cupSelect.classList.contains('is-hidden')) ||
+        (ui.controls && !ui.controls.classList.contains('is-hidden'));
+      if (state === 'menu' && !overlaysOpen) {
         if (audio) audio.click();
         startRace('timeAttack');
       }
@@ -2564,12 +3722,26 @@ window.__apex = {
   get music() { return music; },
   get progress() { return progress; },
   get goals() { return goals; },
+  get tasks() { return tasks; },
+  get traffic() { return traffic; },
   get rival() { return rival; },
+  get rivals() { return rivals; },
   get lapTracker() { return lapTracker; },
   get ghostData() { return ghostData; },
   get ghostView() { return ghostView; },
   get padFrame() { return padFrame; },
   get perfMonitor() { return perfMonitor; },
+  get audio() { return audio; },
+  get cupSave() { return cupSave; },
+  get cupSession() { return cupSession; },
+  get cups() { return CUPS; },
+  get lapsTotal() { return lapsTotal; },
+  get lapIndex() { return lapIndex; },
+  get lapTimes() { return lapTimes; },
+  get bestLapRun() { return bestLapRun; },
+  get resultsPrimary() { return resultsPrimary; },
+  get touchInput() { return { ...touchInput }; },
+  get remapAction() { return remapAction; },
   startRace,
   enterMenu,
   pauseGame,
@@ -2584,6 +3756,18 @@ window.__apex = {
   openCircuitSelect,
   closeCircuitSelect,
   refreshCircuitCards,
+  startCupRound,
+  openCupSelect,
+  closeCupSelect,
+  refreshCupCards,
+  openControls,
+  closeControls,
+  assignKey,
+  resetKeys,
+  clickUpgrade,
+  setHudSize,
+  applyAudioSettings,
+  equip: createSelectedCar,
   setQuality,
   setDebugControls(c) { debugControls = c ? { ...c } : null; },
   setFrozen(v) { debugFrozen = !!v; },
@@ -2613,7 +3797,7 @@ window.__apex = {
         car.group.updateMatrixWorld(true);
         fx.update(FIXED_STEP, car, { onRoad: state === 'menu' ? true : car.vehicle.onRoad });
       }
-      if (goals && state === 'playing' && mode === 'free') updateGoalsStep(FIXED_STEP);
+      if (state === 'playing' && mode === 'free') updateFreeStep(FIXED_STEP);
     }
     if (car) {
       car.syncVisuals(0);

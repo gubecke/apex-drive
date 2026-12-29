@@ -26,7 +26,8 @@ export const RIVAL_DEFAULTS = {
   latAccel: 5.5, // lateral grip budget used for corner speed (m/s^2)
   accel: 8.0, // acceleration off the line / out of corners (m/s^2)
   brake: 11.0, // braking deceleration (m/s^2)
-  // Track position on the grid
+  // Race length and grid slot
+  laps: 1, // number of laps before the rival finishes
   startOffsetMeters: -9, // same row as the player, just behind the start line
   laneOffset: -2.2, // right-hand lane (negative = right of centre)
   // Rubble banding: rival slows when far ahead, pushes when far behind.
@@ -294,14 +295,15 @@ export class RivalMotion {
     const wheelBase = 2.7;
     this.steer = damp(this.steer, clamp(cSigned * wheelBase, -0.42, 0.42), 8, dt);
 
-    // Finish line: the rival must reach the start line after a full lap.
-    if (this.s >= this.length) {
+    // Finish line: the rival must reach the start line after all its laps.
+    const finishAt = this.length * Math.max(1, Math.floor(D.laps || 1));
+    if (this.s >= finishAt) {
       this.finished = true;
       // Time is exact to the fraction of the last step.
-      const overshoot = this.s - this.length;
+      const overshoot = this.s - finishAt;
       const frac = ds > 1e-6 ? overshoot / ds : 0;
       this.finishTime = this.time - frac * dt;
-      this.s = this.length;
+      this.s = finishAt;
     }
   }
 
@@ -481,7 +483,9 @@ export class RivalCar {
   }
 
   _applyPose(time = 0, bob = 0) {
-    const pose = this.track.poseFromStart(this.motion.s, this.lateral);
+    const L = this.length || 1;
+    const lapS = ((this.motion.s % L) + L) % L;
+    const pose = this.track.poseFromStart(lapS, this.lateral);
     // Gentle drift inside the lane so the car looks alive rather than on rails.
     const sway = Math.sin(time * 0.6 + this.motion.s * 0.021) * 0.18;
     let x = pose.x;
@@ -523,7 +527,24 @@ export class RivalCar {
     return { x: this._x ?? 0, y: this.groundOffset, z: this._z ?? 0 };
   }
   get progress01() {
-    return this.length ? clamp(this.motion.s / this.length, 0, 1) : 0;
+    const total = this.length * Math.max(1, Math.floor(this.motion.options.laps || 1));
+    return total ? clamp(this.motion.s / total, 0, 1) : 0;
+  }
+  /** Current lap number (1-based) for HUD or tests. */
+  get lap() {
+    return this.length ? Math.min(this.totalLaps, Math.max(1, Math.floor(this.motion.s / this.length) + 1)) : 1;
+  }
+  get totalLaps() {
+    return Math.max(1, Math.floor(this.motion.options.laps || 1));
+  }
+  /** Lap-relative distance (0..length) for the rival's current pose. */
+  get lapMeters() {
+    const L = this.length || 1;
+    return ((this.motion.s % L) + L) % L;
+  }
+  /** Total race distance of this rival in metres. */
+  get finishMeters() {
+    return this.length * this.totalLaps;
   }
   /** Rival minus player distance in metres (positive = rival ahead). */
   get gapMeters() {

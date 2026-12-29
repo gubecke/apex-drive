@@ -10,6 +10,7 @@ export class RaceAudio {
     this.ctx = null;
     this.master = null;
     this.muted = false;
+    this.volume = 1; // effects + engine + ambience master volume (0..1)
     this.started = false;
     this.engineNodes = null;
     this.tireNodes = null;
@@ -17,6 +18,13 @@ export class RaceAudio {
     this.rumbleNodes = null;
     this.rumbleNoise = null;
     this.rumbleGain = null;
+    // Ambient coast soundscape (sea, wind, gulls)
+    this.ambientNodes = null;
+    this.ambientVolume = 1;
+    this.ambientEnabled = true;
+    this._ambientDuck = 1;
+    this._nextGull = 0;
+    this._gullCooldownUntil = 0;
     this.state = { smoothedGear: 1, tireLevel: 0 };
     this._lastGear = 1;
     this._gears = 1;
@@ -44,7 +52,7 @@ export class RaceAudio {
       compressor.connect(ctx.destination);
 
       this.master = ctx.createGain();
-      this.master.gain.value = this.muted ? 0 : 0.8;
+      this.master.gain.value = this.muted ? 0 : 0.8 * clamp(this.volume, 0, 1);
       this.master.connect(compressor);
 
       // Shared noise buffer (2 seconds of white noise).
@@ -58,6 +66,7 @@ export class RaceAudio {
       this._buildTires();
       this._buildWind();
       this._buildRumble();
+      this._buildAmbience();
       this.started = true;
     } catch (err) {
       console.warn('Audio unavailable:', err);
@@ -76,12 +85,186 @@ export class RaceAudio {
     }
   }
 
+  _masterTarget() {
+    if (this.muted) return 0;
+    return 0.8 * clamp(Number(this.volume), 0, 1);
+  }
+
+  _applyMasterGain(smooth = 0.04) {
+    if (!this.master || !this.ctx) return;
+    const t = this.ctx.currentTime;
+    this.master.gain.cancelScheduledValues(t);
+    this.master.gain.setTargetAtTime(this._masterTarget(), t, smooth);
+  }
+
   setMuted(muted) {
-    this.muted = muted;
-    if (this.master && this.ctx) {
-      const t = this.ctx.currentTime;
-      this.master.gain.cancelScheduledValues(t);
-      this.master.gain.setTargetAtTime(muted ? 0 : 0.8, t, 0.04);
+    this.muted = !!muted;
+    this._applyMasterGain(0.04);
+  }
+
+  /** Master volume for the engine, tyres and effects (0..1). Music has its own volume. */
+  setVolume(v) {
+    const n = Number(v);
+    this.volume = Number.isFinite(n) ? clamp(n, 0, 1) : 1;
+    this._applyMasterGain(0.04);
+  }
+
+  /** Ambient coast soundscape volume (0..1). Wave, wind and gull layers. */
+  setAmbientVolume(v) {
+    const n = Number(v);
+    this.ambientVolume = Number.isFinite(n) ? clamp(n, 0, 1) : 1;
+    this._applyAmbientGain(0.15);
+  }
+
+  _applyAmbientGain(smooth = 0.2) {
+    if (!this.ctx || !this.ambientNodes) return;
+    const base = this.ambientEnabled ? clamp(Number(this.ambientVolume), 0, 1) * 0.9 : 0;
+    const target = base * clamp(this._ambientDuck, 0, 1);
+    const now = this.ctx.currentTime;
+    const g = this.ambientNodes.out.gain;
+    g.cancelScheduledValues(now);
+    g.setTargetAtTime(target, now, Math.max(0.02, smooth));
+  }
+
+  /*
+   * Ambient coast soundscape: slow sea swell (filtered noise with an LFO on
+   * gain and cutoff), a soft foam hiss, gusty wind and sparse distant gulls.
+   * It has its own bus under the master gain so it plays in every game state
+   * and ducks while paused.
+   */
+  _buildAmbience() {
+    const ctx = this.ctx;
+    const out = ctx.createGain();
+    out.gain.value = 0;
+    out.connect(this.master);
+
+    const mkNoise = (loopOffset) => {
+      const src = ctx.createBufferSource();
+      src.buffer = this.noiseBuffer;
+      src.loop = true;
+      src.start(0, loopOffset);
+      return src;
+    };
+
+    // Sea swell: lowpassed noise whose level and cutoff breathe slowly.
+    const seaSrc = mkNoise(0);
+    const seaLp = ctx.createBiquadFilter();
+    seaLp.type = 'lowpass';
+    seaLp.frequency.value = 470;
+    seaLp.Q.value = 0.35;
+    const seaGain = ctx.createGain();
+    seaGain.gain.value = 0.06;
+    seaSrc.connect(seaLp);
+    seaLp.connect(seaGain);
+    seaGain.connect(out);
+    const swell = ctx.createOscillator();
+    swell.type = 'sine';
+    swell.frequency.value = 0.115; // one wave about every 8.7 s
+    const swellDepth = ctx.createGain();
+    swellDepth.gain.value = 0.042;
+    swell.connect(swellDepth);
+    swellDepth.connect(seaGain.gain);
+    const sweep = ctx.createOscillator();
+    sweep.type = 'sine';
+    sweep.frequency.value = 0.115;
+    const sweepDepth = ctx.createGain();
+    sweepDepth.gain.value = 180;
+    sweep.connect(sweepDepth);
+    sweepDepth.connect(seaLp.frequency);
+    swell.start(0);
+    sweep.start(0);
+
+    // Surf foam: a brighter hiss that swells a little later than the wave.
+    const foamSrc = mkNoise(0.4);
+    const foamBp = ctx.createBiquadFilter();
+    foamBp.type = 'bandpass';
+    foamBp.frequency.value = 1500;
+    foamBp.Q.value = 0.45;
+    const foamGain = ctx.createGain();
+    foamGain.gain.value = 0.011;
+    foamSrc.connect(foamBp);
+    foamBp.connect(foamGain);
+    foamGain.connect(out);
+    const foamLfo = ctx.createOscillator();
+    foamLfo.type = 'sine';
+    foamLfo.frequency.value = 0.115;
+    foamLfo.start(0);
+    // Shift the foam LFO phase by starting it through a delay of a quarter wave.
+    const foamDelay = ctx.createDelay(1);
+    foamDelay.delayTime.value = 1.8;
+    const foamDepth = ctx.createGain();
+    foamDepth.gain.value = 0.008;
+    foamLfo.connect(foamDelay);
+    foamDelay.connect(foamDepth);
+    foamDepth.connect(foamGain.gain);
+
+    // Wind: band-passed noise with two slow, uneven gusts.
+    const windSrc = mkNoise(0.9);
+    const windBp = ctx.createBiquadFilter();
+    windBp.type = 'bandpass';
+    windBp.frequency.value = 520;
+    windBp.Q.value = 0.55;
+    const windGain = ctx.createGain();
+    windGain.gain.value = 0.03;
+    windSrc.connect(windBp);
+    windBp.connect(windGain);
+    windGain.connect(out);
+    const gustA = ctx.createOscillator();
+    gustA.type = 'sine';
+    gustA.frequency.value = 0.07;
+    const gustADepth = ctx.createGain();
+    gustADepth.gain.value = 0.016;
+    gustA.connect(gustADepth);
+    gustADepth.connect(windGain.gain);
+    const gustB = ctx.createOscillator();
+    gustB.type = 'sine';
+    gustB.frequency.value = 0.19;
+    const gustBDepth = ctx.createGain();
+    gustBDepth.gain.value = 0.006;
+    gustB.connect(gustBDepth);
+    gustBDepth.connect(windGain.gain);
+    const windSweep = ctx.createOscillator();
+    windSweep.type = 'sine';
+    windSweep.frequency.value = 0.07;
+    const windSweepDepth = ctx.createGain();
+    windSweepDepth.gain.value = 170;
+    windSweep.connect(windSweepDepth);
+    windSweepDepth.connect(windBp.frequency);
+    gustA.start(0);
+    gustB.start(0);
+    windSweep.start(0);
+
+    this.ambientNodes = { out, seaGain, seaLp, foamGain, windGain, windBp };
+    this._applyAmbientGain(0.05);
+  }
+
+  /* Sparse distant seagull calls: two or three short descending cries. */
+  _gullCall(start) {
+    if (!this.ctx || !this.ambientNodes) return;
+    const ctx = this.ctx;
+    const calls = 2 + Math.floor(Math.random() * 2);
+    const base = 1250 + Math.random() * 380;
+    const gap = 0.22 + Math.random() * 0.09;
+    for (let i = 0; i < calls; i++) {
+      const t = start + i * gap;
+      const f = base * (1 - i * 0.045);
+      const osc = ctx.createOscillator();
+      osc.type = 'sawtooth';
+      osc.frequency.setValueAtTime(f, t);
+      osc.frequency.exponentialRampToValueAtTime(f * 0.6, t + 0.2);
+      const bp = ctx.createBiquadFilter();
+      bp.type = 'bandpass';
+      bp.frequency.value = f * 1.12;
+      bp.Q.value = 3.4;
+      const g = ctx.createGain();
+      g.gain.setValueAtTime(0.0001, t);
+      g.gain.linearRampToValueAtTime(0.02, t + 0.035);
+      g.gain.exponentialRampToValueAtTime(0.0001, t + 0.24);
+      osc.connect(bp);
+      bp.connect(g);
+      g.connect(this.ambientNodes.out);
+      osc.start(t);
+      osc.stop(t + 0.27);
     }
   }
 
@@ -233,6 +416,33 @@ export class RaceAudio {
     const idleOnly = state === 'menu' || state === 'countdown';
     const v = car ? car.vehicle : null;
 
+    // Optional live settings from main.js (all safe when missing).
+    if (settings && Number.isFinite(Number(settings.sfxVolume))) {
+      const nv = clamp(Number(settings.sfxVolume), 0, 1);
+      if (nv !== this.volume) {
+        this.volume = nv;
+        this._applyMasterGain(0.04);
+      }
+    }
+
+    // Ambient coast soundscape: plays in every state, ducks while paused.
+    const hidden = typeof document !== 'undefined' && document.hidden === true;
+    this.ambientEnabled = !(settings && settings.ambient === false);
+    if (settings && Number.isFinite(Number(settings.ambientVolume))) {
+      this.ambientVolume = clamp(Number(settings.ambientVolume), 0, 1);
+    }
+    this._ambientDuck = hidden ? 0 : paused ? 0.12 : 1;
+    this._applyAmbientGain(paused ? 0.25 : 0.18);
+    if (!paused && !hidden && this.ambientEnabled && this.ambientVolume > 0.02) {
+      if (this._nextGull <= 0) this._nextGull = now + 5 + Math.random() * 7;
+      if (now >= this._nextGull) {
+        this._gullCall(now + 0.05);
+        this._nextGull = now + 11 + Math.random() * 15;
+      }
+    } else if (this._nextGull > 0 && this._nextGull < now) {
+      this._nextGull = now + 6 + Math.random() * 8;
+    }
+
     if (!v || paused) {
       eng.out.gain.setTargetAtTime(0, now, 0.12);
       this.tireNodes.gain.gain.setTargetAtTime(0, now, 0.08);
@@ -242,7 +452,10 @@ export class RaceAudio {
     }
 
     const spec = v.spec;
-    const fireMult = spec.id === 'bandit' ? 4 : spec.id === 'falcon' ? 3 : 2;
+    // Firing pulses per engine cycle: V8 burble, flat-six smooth, V10 wail, classic four rasp.
+    const fireMult = spec.id === 'bandit' ? 4 : spec.id === 'falcon' ? 3 : spec.id === 'vipera' ? 5 : spec.id === 'calla' ? 2 : 2;
+    const isSuper = spec.id === 'vipera';
+    const isClassic = spec.id === 'calla';
     const rpm = Math.max(spec.idle, v.rpm);
     const firing = (rpm / 60) * fireMult;
     const rpmNorm = clamp((rpm - spec.idle) / (spec.redline - spec.idle), 0, 1);
@@ -254,7 +467,7 @@ export class RaceAudio {
     eng.sub.osc.frequency.setTargetAtTime(firing * 0.5, now, 0.025);
     eng.high.osc.frequency.setTargetAtTime(firing * 2.005, now, 0.025);
     eng.noiseBand.frequency.setTargetAtTime(90 + firing * 1.8, now, 0.04);
-    const cutoff = 280 + throttle * 1500 + rpmNorm * 1700 + speedNorm * 300;
+    const cutoff = 280 + throttle * 1500 + rpmNorm * (isSuper ? 1950 : 1700) + speedNorm * 300 + (isSuper ? 420 : 0);
     eng.filter.frequency.setTargetAtTime(cutoff, now, 0.03);
     const load = state === 'menu' ? 0.32 : 1;
     const shiftCut = v.shiftTimer > 0 ? 0.55 : 1;
@@ -262,8 +475,8 @@ export class RaceAudio {
     eng.out.gain.setTargetAtTime(state === 'finished' ? engineVol * 0.6 : engineVol, now, 0.04);
     eng.saw.gain.gain.setTargetAtTime(0.45 + throttle * 0.2, now, 0.05);
     eng.sub.gain.gain.setTargetAtTime(0.28 - rpmNorm * 0.1, now, 0.05);
-    eng.high.gain.gain.setTargetAtTime(0.08 + rpmNorm * 0.14, now, 0.05);
-    eng.noiseGain.gain.setTargetAtTime(0.04 + throttle * 0.08 + rpmNorm * 0.04, now, 0.04);
+    eng.high.gain.gain.setTargetAtTime((isSuper ? 0.12 : isClassic ? 0.07 : 0.08) + rpmNorm * (isSuper ? 0.22 : isClassic ? 0.11 : 0.14), now, 0.05);
+    eng.noiseGain.gain.setTargetAtTime((isClassic ? 0.055 : 0.04) + throttle * 0.08 + rpmNorm * 0.04, now, 0.04);
 
     // Tyres: squeal on lateral slides, handbrake and burnouts.
     const lat = Math.abs(v.lateralSpeed);

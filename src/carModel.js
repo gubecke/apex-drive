@@ -182,16 +182,40 @@ function buildWheel(radius, width, side, styleCfg, shared) {
     g.add(shoulder);
   }
 
+  // Tread grooves (geometry only, no textures)
+  const grooveGeo = new THREE.TorusGeometry(R - 0.022, 0.011, 5, 30);
+  grooveGeo.rotateY(Math.PI / 2);
+  const grooveOffsets = w > 0.3 ? [-0.24, 0, 0.24] : [-0.2, 0.2];
+  for (const k of grooveOffsets) {
+    const groove = new THREE.Mesh(grooveGeo, shared.tireGroove);
+    groove.position.x = k * w;
+    g.add(groove);
+  }
+  // Sidewall ribs on both faces
+  const ribGeo = new THREE.TorusGeometry(R - 0.115, 0.012, 5, 30);
+  ribGeo.rotateY(Math.PI / 2);
+  for (const s of [-1, 1]) {
+    const rib = new THREE.Mesh(ribGeo, shared.tireGroove);
+    rib.position.x = s * (w / 2 - 0.022);
+    g.add(rib);
+  }
+
   const rimR = R * 0.64;
   const faceX = side * (w / 2 - 0.058);
 
-  // Rim barrel
+  // Rim barrel and dark inner barrel so the wheel is not see-through
   const barrel = new THREE.Mesh(
     new THREE.CylinderGeometry(rimR, rimR, w - 0.1, 28, 1, true),
     shared.rim
   );
   barrel.rotation.z = Math.PI / 2;
   g.add(barrel);
+  const innerBarrel = new THREE.Mesh(
+    new THREE.CylinderGeometry(rimR * 0.97, rimR * 0.97, w - 0.14, 20, 1, true),
+    shared.brakeDisc
+  );
+  innerBarrel.rotation.z = Math.PI / 2;
+  g.add(innerBarrel);
 
   // Outer lip
   const lipGeo = new THREE.TorusGeometry(rimR, 0.03, 8, 30);
@@ -203,7 +227,7 @@ function buildWheel(radius, width, side, styleCfg, shared) {
     g.add(lip);
   }
 
-  // Brake disc
+  // Brake disc with a centre hat
   const disc = new THREE.Mesh(
     new THREE.CylinderGeometry(R * 0.5, R * 0.5, 0.035, 26, 1, false),
     shared.brakeDisc
@@ -211,6 +235,13 @@ function buildWheel(radius, width, side, styleCfg, shared) {
   disc.rotation.z = Math.PI / 2;
   disc.position.x = side * (w * 0.06);
   g.add(disc);
+  const discHat = new THREE.Mesh(
+    new THREE.CylinderGeometry(R * 0.24, R * 0.27, 0.055, 18, 1, false),
+    shared.dark
+  );
+  discHat.rotation.z = Math.PI / 2;
+  discHat.position.x = side * (w * 0.06);
+  g.add(discHat);
 
   // Spokes
   const spokeCount = styleCfg.spokes;
@@ -224,22 +255,45 @@ function buildWheel(radius, width, side, styleCfg, shared) {
     spoke.position.x = faceX;
     spokes.add(spoke);
   }
+  // Thin secondary spokes between the main ones (dished look)
+  if (spokeCount <= 10) {
+    const thinGeo = new THREE.BoxGeometry(0.026, spokeLen * 0.82, styleCfg.spokeW * 0.38);
+    thinGeo.translate(0, (spokeLen * 0.82) / 2 + R * 0.2, 0);
+    for (let i = 0; i < spokeCount; i++) {
+      const spoke = new THREE.Mesh(thinGeo, shared.rim);
+      spoke.rotation.x = ((i + 0.5) / spokeCount) * Math.PI * 2;
+      spoke.position.x = faceX - side * 0.012;
+      spokes.add(spoke);
+    }
+  }
   g.add(spokes);
 
-  // Hub + centre cap
+  // Hub + centre cap + ring + lug nuts
   const hub = cylinderX(R * 0.2, R * 0.2, 0.075, shared.rim, faceX, 0, 0, 18);
   g.add(hub);
   const cap = cylinderX(R * 0.085, R * 0.085, 0.03, styleCfg.capMat || shared.dark, faceX + side * 0.045, 0, 0, 14);
   g.add(cap);
+  const capRing = new THREE.Mesh(new THREE.TorusGeometry(R * 0.09, 0.008, 5, 16), shared.chrome);
+  capRing.rotation.y = Math.PI / 2;
+  capRing.position.x = faceX + side * 0.06;
+  g.add(capRing);
+  const nutGeo = new THREE.CylinderGeometry(0.017, 0.017, 0.045, 6);
+  nutGeo.rotateZ(Math.PI / 2);
+  for (let i = 0; i < 5; i++) {
+    const a = (i / 5) * Math.PI * 2 + 0.3;
+    const nut = new THREE.Mesh(nutGeo, shared.chrome);
+    nut.position.set(faceX + side * 0.015, Math.cos(a) * R * 0.3, Math.sin(a) * R * 0.3);
+    g.add(nut);
+  }
 
   g.traverse((child) => {
     if (child.isMesh) {
-      child.castShadow = child !== disc;
+      child.castShadow = child !== disc && child !== innerBarrel && child !== discHat;
     }
   });
 
   // Brake caliper (kept outside the spinning group)
-  const caliper = RBox(0.055, R * 0.4, R * 0.24, 0.025, shared.caliper, side * (w * 0.12), R * 0.37, 0.02, 1);
+  const caliper = RBox(0.06, R * 0.42, R * 0.25, 0.03, shared.caliper, side * (w * 0.12), R * 0.38, 0.02, 1);
   caliper.castShadow = false;
 
   return { spin: g, caliper };
@@ -277,9 +331,11 @@ export function createCarModel(spec, paintHex) {
     clearcoatRoughness: 0.03,
     envMapIntensity: 1.5,
     transparent: true,
-    opacity: 0.94,
+    opacity: 0.7,
     side: THREE.DoubleSide,
   });
+  const seatMat = new THREE.MeshStandardMaterial({ color: 0x24262e, roughness: 0.88, metalness: 0.04 });
+  const dashMat = new THREE.MeshStandardMaterial({ color: 0x111318, roughness: 0.8, metalness: 0.12 });
   const trim = new THREE.MeshStandardMaterial({ color: 0x0d0f13, roughness: 0.58, metalness: 0.25, envMapIntensity: 0.6 });
   const carbon = new THREE.MeshStandardMaterial({ color: 0x15171d, roughness: 0.32, metalness: 0.5, envMapIntensity: 0.95 });
   const chrome = new THREE.MeshStandardMaterial({ color: 0xd8dee4, roughness: 0.14, metalness: 1.0, envMapIntensity: 1.3 });
@@ -332,6 +388,8 @@ export function createCarModel(spec, paintHex) {
     }),
     brakeDisc: new THREE.MeshStandardMaterial({ color: 0x7d838b, roughness: 0.42, metalness: 0.85, envMapIntensity: 0.8 }),
     caliper: new THREE.MeshStandardMaterial({ color: spec.wheelStyle.caliper, roughness: 0.4, metalness: 0.35 }),
+    tireGroove: new THREE.MeshStandardMaterial({ color: 0x07080a, roughness: 0.96, metalness: 0.0 }),
+    chrome,
     dark: trim,
   };
 
@@ -354,9 +412,12 @@ export function createCarModel(spec, paintHex) {
     wheels.push({ pivot, spin, radius, isFront, side, z });
   }
 
-  if (spec.kind === 'falcon') buildFalcon(group, { paint, paintDark, glass, trim, carbon, chrome, headMat, tailMat, reverseMat, amberMat, whiteTrim, spec });
-  else if (spec.kind === 'vortex') buildVortex(group, { paint, paintDark, glass, trim, carbon, chrome, headMat, tailMat, reverseMat, amberMat, whiteTrim, spec });
-  else buildBandit(group, { paint, paintDark, glass, trim, carbon, chrome, headMat, tailMat, reverseMat, amberMat, whiteTrim, spec });
+  const mats = { paint, paintDark, glass, trim, carbon, chrome, headMat, tailMat, reverseMat, amberMat, whiteTrim, seatMat, dashMat, spec };
+  if (spec.kind === 'falcon') buildFalcon(group, mats);
+  else if (spec.kind === 'vortex') buildVortex(group, mats);
+  else if (spec.kind === 'bandit') buildBandit(group, mats);
+  else if (spec.kind === 'vipera') buildVipera(group, mats);
+  else buildCalla(group, mats);
 
   group.traverse((obj) => {
     if (obj.isMesh) {
@@ -433,12 +494,81 @@ function addPlate(group, text, y, z, facingBack = true) {
   group.add(mesh);
 }
 
+/* ---------- Shape-detail helpers (geometry only, no textures) ---------- */
+
+// A box stretched between two points (pillars, braces, columns).
+function beam(group, p1, p2, w, h, mat, r = 0.018) {
+  const a = new THREE.Vector3(p1[0], p1[1], p1[2]);
+  const b = new THREE.Vector3(p2[0], p2[1], p2[2]);
+  const len = a.distanceTo(b);
+  const mesh = RBox(w, h, len, r, mat, 0, 0, 0, 1);
+  mesh.position.copy(a).add(b).multiplyScalar(0.5);
+  mesh.lookAt(b);
+  mesh.castShadow = true;
+  group.add(mesh);
+  return mesh;
+}
+
+// A raised wheel-arch lip that hugs the arch cut in the body extrusion.
+function archFlare(zc, archR, archY, bottom, half, mat, tube = 0.045) {
+  const a0 = Math.asin((bottom - archY) / archR);
+  const geo = new THREE.TorusGeometry(archR + 0.014, tube, 7, 22, Math.PI - 2 * a0);
+  geo.rotateZ(a0);
+  geo.rotateY(Math.PI / 2);
+  const meshes = [];
+  for (const side of [-1, 1]) {
+    const mesh = new THREE.Mesh(geo, mat);
+    mesh.position.set(side * (half + 0.002), archY, zc);
+    mesh.castShadow = true;
+    meshes.push(mesh);
+  }
+  return meshes;
+}
+
+// Cockpit furniture for the closed cars: dashboard, console, bucket seats and steering wheel.
+function addCabinInterior(group, { seatMat, dashMat, trim, chrome }, cfg = {}) {
+  const {
+    floorY = 0.16, seatZ = -0.2, seatX = 0.36, dashZ = 0.7, dashY = 0.4,
+    wheelX = 0.36, wheelY = 0.43, wheelZ = 0.42, width = 1.22,
+  } = cfg;
+  // Dashboard, binnacle and centre console
+  group.add(RBox(width, 0.11, 0.26, 0.04, dashMat, 0, dashY, dashZ));
+  group.add(RBox(0.32, 0.08, 0.15, 0.03, trim, wheelX, dashY + 0.08, dashZ - 0.04));
+  group.add(RBox(0.16, 0.11, 0.86, 0.03, dashMat, 0, floorY + 0.06, seatZ + 0.22));
+  group.add(RBox(0.05, 0.045, 0.11, 0.02, chrome, 0, floorY + 0.13, seatZ + 0.36, 1));
+  // Bucket seats
+  for (const side of [-1, 1]) {
+    const x = side * seatX;
+    group.add(RBox(0.4, 0.1, 0.5, 0.045, seatMat, x, floorY + 0.06, seatZ));
+    group.add(RBox(0.08, 0.15, 0.46, 0.03, seatMat, side * (seatX + 0.175), floorY + 0.09, seatZ, 1));
+    group.add(RBox(0.08, 0.15, 0.46, 0.03, seatMat, side * (seatX - 0.175), floorY + 0.09, seatZ, 1));
+    const back = RBox(0.4, 0.34, 0.11, 0.045, seatMat, x, floorY + 0.16, seatZ - 0.26);
+    back.rotation.x = -0.17;
+    group.add(back);
+  }
+  // Steering wheel with three spokes and a column
+  const sw = new THREE.Group();
+  sw.add(new THREE.Mesh(new THREE.TorusGeometry(0.13, 0.022, 8, 20), trim));
+  sw.add(cylinderZ(0.042, 0.042, 0.055, trim, 0, 0, 0, 12));
+  const spGeo = new THREE.BoxGeometry(0.026, 0.125, 0.02);
+  spGeo.translate(0, 0.0625, 0);
+  for (const rot of [Math.PI / 2, Math.PI, -Math.PI / 2]) {
+    const spoke = new THREE.Mesh(spGeo, trim);
+    spoke.rotation.z = rot;
+    sw.add(spoke);
+  }
+  sw.position.set(wheelX, wheelY, wheelZ);
+  sw.rotation.x = 0.36;
+  group.add(sw);
+  beam(group, [wheelX, wheelY - 0.02, wheelZ - 0.07], [wheelX, dashY + 0.01, dashZ - 0.1], 0.04, 0.04, dashMat, 0.012);
+}
+
 /* ==========================================================================
    FALCON GT — front-engine grand tourer
    ========================================================================== */
 
 function buildFalcon(group, m) {
-  const { paint, paintDark, glass, trim, carbon, chrome, headMat, tailMat, reverseMat, amberMat, whiteTrim } = m;
+  const { paint, paintDark, glass, trim, carbon, chrome, headMat, tailMat, reverseMat, amberMat, whiteTrim, seatMat, dashMat } = m;
   const spec = m.spec;
   const width = 1.88;
   const half = width / 2;
@@ -480,20 +610,33 @@ function buildFalcon(group, m) {
   body.castShadow = true;
   group.add(body);
 
-  // Glasshouse
-  const cabinOutline = [
-    [-1.48, 0.15],
-    [-1.4, 0.225],
-    [-0.8, 0.575],
-    [-0.64, 0.615],
-    [0.02, 0.62],
-    [0.1, 0.59],
-    [0.74, 0.18],
-    [0.82, 0.135],
+  // Wheel-arch flares
+  for (const fl of [
+    ...archFlare(wheelZFront, archR, archY, bottom, half, paint, 0.045),
+    ...archFlare(wheelZRear, archR, archY, bottom, half, paint, 0.045),
+  ]) group.add(fl);
+
+  // Hollow greenhouse: roof slab, pillars and glass, so the cabin has real depth.
+  const roofOutline = [
+    [-0.74, 0.575],
+    [-0.64, 0.618],
+    [0.02, 0.622],
+    [0.12, 0.586],
+    [0.1, 0.52],
+    [-0.68, 0.52],
   ];
-  const cabin = new THREE.Mesh(extrudeProfile(cabinOutline, 1.42, 0.028, 3), paint);
-  cabin.castShadow = true;
-  group.add(cabin);
+  const roof = new THREE.Mesh(extrudeProfile(roofOutline, 1.44, 0.03, 3), paint);
+  roof.castShadow = true;
+  group.add(roof);
+  for (const side of [-1, 1]) {
+    // A-pillar, C-pillar sail panel, B-pillar and roof rail
+    beam(group, [side * 0.625, 0.225, 0.855], [side * 0.54, 0.605, 0.12], 0.075, 0.07, paint, 0.025);
+    beam(group, [side * 0.535, 0.585, -0.66], [side * 0.65, 0.235, -1.43], 0.13, 0.075, paint, 0.03);
+    beam(group, [side * 0.715, 0.24, -0.285], [side * 0.705, 0.56, -0.285], 0.06, 0.055, trim, 0.015);
+    beam(group, [side * 0.705, 0.585, 0.08], [side * 0.69, 0.575, -0.68], 0.07, 0.055, paint, 0.02);
+    // Chrome beltline trim along the window sills
+    group.add(RBox(0.02, 0.03, 1.75, 0.012, chrome, side * 0.713, 0.19, -0.3, 1));
+  }
 
   // Glazing
   const wx = 0.714;
@@ -538,6 +681,9 @@ function buildFalcon(group, m) {
   // Panoramic roof panel
   const roofGlass = RBox(0.58, 0.02, 0.46, 0.01, glass, 0, 0.648, -0.32, 1);
   group.add(roofGlass);
+  addCabinInterior(group, { seatMat, dashMat, trim, chrome }, {
+    floorY: 0.155, seatZ: -0.2, seatX: 0.36, dashZ: 0.7, dashY: 0.36, width: 1.2, wheelX: 0.36, wheelY: 0.41, wheelZ: 0.44,
+  });
 
   // Side skirts and aero
   for (const side of [-1, 1]) {
@@ -547,11 +693,17 @@ function buildFalcon(group, m) {
     vent.rotation.x = -0.22;
     group.add(vent);
     group.add(RBox(0.022, 0.025, 0.2, 0.01, chrome, side * (half + 0.012), 0.075, -0.18, 1));
-    // Dark wheel-arch lip accent
-    const lip = RBox(0.035, 0.065, 0.95, 0.025, carbon, side * (half + 0.002), -0.31, 0);
-    lip.visible = false;
-    group.add(lip);
+    // Two chrome slats across the vent
+    group.add(RBox(0.018, 0.014, 0.3, 0.006, chrome, side * (half + 0.022), -0.022, -0.62, 1));
+    group.add(RBox(0.018, 0.014, 0.3, 0.006, chrome, side * (half + 0.022), -0.068, -0.62, 1));
+    // Door shut lines and handle
+    group.add(RBox(0.012, 0.31, 0.014, 0.006, trim, side * (half + 0.003), -0.08, 0.84, 1));
+    group.add(RBox(0.012, 0.31, 0.014, 0.006, trim, side * (half + 0.003), -0.08, -0.56, 1));
+    group.add(RBox(0.02, 0.028, 0.17, 0.01, chrome, side * (half + 0.014), 0.065, -0.4, 1));
   }
+  // Fuel filler cap on the left rear quarter
+  group.add(cylinderX(0.066, 0.066, 0.016, paintDark, half + 0.003, 0.085, -1.02, 16));
+  group.add(cylinderX(0.055, 0.055, 0.024, chrome, half + 0.008, 0.085, -1.02, 16));
 
   const splitter = RBox(1.86, 0.04, 0.34, 0.022, carbon, 0, -0.342, 2.12);
   group.add(splitter);
@@ -563,6 +715,12 @@ function buildFalcon(group, m) {
   group.add(RBox(0.32, 0.1, 0.055, 0.025, trim, 0.66, -0.155, 2.265));
   group.add(RBox(0.32, 0.1, 0.055, 0.025, trim, -0.66, -0.155, 2.265));
   group.add(RBox(0.16, 0.035, 0.03, 0.012, chrome, 0, 0.005, 2.326, 1));
+  // Horizontal chrome bars inside the main intake
+  group.add(RBox(0.86, 0.016, 0.03, 0.008, chrome, 0, -0.13, 2.326, 1));
+  group.add(RBox(0.86, 0.016, 0.03, 0.008, chrome, 0, -0.183, 2.322, 1));
+  for (const fx of [-0.34, -0.17, 0, 0.17, 0.34]) {
+    group.add(RBox(0.018, 0.095, 0.028, 0.006, trim, fx, -0.155, 2.33, 1));
+  }
 
   // Headlights (slim LED blades wrapping around the nose)
   for (const side of [-1, 1]) {
@@ -575,6 +733,9 @@ function buildFalcon(group, m) {
     const drl = RBox(0.08, 0.11, 0.03, 0.012, headMat, side * 0.775, 0.005, 2.135, 1);
     drl.rotation.y = side * 0.35;
     group.add(drl);
+    // Twin projector lenses inside the LED blade
+    group.add(cylinderZ(0.034, 0.034, 0.03, headMat, side * 0.49, 0.026, 2.282, 12));
+    group.add(cylinderZ(0.034, 0.034, 0.03, headMat, side * 0.665, 0.028, 2.265, 12));
   }
 
   // Mirrors
@@ -607,6 +768,23 @@ function buildFalcon(group, m) {
   addExhaust(group, 0.43, -0.265, -2.375, 0.058, chrome, trim);
   addExhaust(group, -0.43, -0.265, -2.375, 0.058, chrome, trim);
 
+  // Wipers resting at the base of the windscreen, roof fin and side repeaters
+  const wiperL = RBox(0.62, 0.022, 0.03, 0.01, trim, 0.18, 0.33, 0.68, 1);
+  wiperL.rotation.x = 0.55;
+  wiperL.rotation.z = 0.2;
+  group.add(wiperL);
+  const wiperR = RBox(0.5, 0.022, 0.03, 0.01, trim, -0.24, 0.31, 0.72, 1);
+  wiperR.rotation.x = 0.55;
+  wiperR.rotation.z = -0.16;
+  group.add(wiperR);
+  const fin = RBox(0.035, 0.075, 0.2, 0.018, paintDark, 0, 0.665, -0.58, 1);
+  fin.rotation.x = -0.25;
+  group.add(fin);
+  for (const side of [-1, 1]) {
+    const idc = RBox(0.018, 0.04, 0.1, 0.01, amberMat, side * (half + 0.006), 0.095, 0.76, 1);
+    group.add(idc);
+  }
+
   addSideDecals(group, spec, half, -0.04, -0.13, 0.46);
   // A subtle bonnet crease pair
   for (const side of [-1, 1]) {
@@ -622,7 +800,7 @@ function buildFalcon(group, m) {
    ========================================================================== */
 
 function buildVortex(group, m) {
-  const { paint, paintDark, glass, trim, carbon, chrome, headMat, tailMat, reverseMat, amberMat, whiteTrim } = m;
+  const { paint, paintDark, glass, trim, carbon, chrome, headMat, tailMat, reverseMat, amberMat, whiteTrim, seatMat, dashMat } = m;
   const spec = m.spec;
   const width = 1.86;
   const half = width / 2;
@@ -666,19 +844,30 @@ function buildVortex(group, m) {
   body.castShadow = true;
   group.add(body);
 
-  const cabinOutline = [
-    [-1.97, 0.25],
-    [-1.92, 0.35],
-    [-1.15, 0.72],
-    [-1.0, 0.765],
-    [0.22, 0.765],
-    [0.34, 0.73],
-    [0.93, 0.245],
-    [0.98, 0.22],
+  // Wide rally wheel-arch extensions
+  for (const fl of [
+    ...archFlare(wheelZFront, archR, archY, bottom, half, paintDark, 0.05),
+    ...archFlare(wheelZRear, archR, archY, bottom, half, paintDark, 0.05),
+  ]) group.add(fl);
+
+  // Hollow greenhouse: roof slab, pillars and glass.
+  const roofOutline = [
+    [-1.12, 0.71],
+    [-1.0, 0.768],
+    [0.22, 0.768],
+    [0.36, 0.725],
+    [0.34, 0.66],
+    [-1.08, 0.66],
   ];
-  const cabin = new THREE.Mesh(extrudeProfile(cabinOutline, 1.48, 0.028, 3), paint);
-  cabin.castShadow = true;
-  group.add(cabin);
+  const roof = new THREE.Mesh(extrudeProfile(roofOutline, 1.52, 0.03, 3), paint);
+  roof.castShadow = true;
+  group.add(roof);
+  for (const side of [-1, 1]) {
+    beam(group, [side * 0.66, 0.29, 1.0], [side * 0.54, 0.765, 0.375], 0.075, 0.065, paint, 0.025);
+    beam(group, [side * 0.535, 0.755, -1.0], [side * 0.66, 0.34, -1.92], 0.17, 0.07, paint, 0.03);
+    beam(group, [side * 0.744, 0.31, -0.325], [side * 0.735, 0.71, -0.325], 0.065, 0.055, trim, 0.015);
+    beam(group, [side * 0.745, 0.735, 0.3], [side * 0.725, 0.73, -1.02], 0.075, 0.055, paint, 0.02);
+  }
 
   const wx = 0.744;
   const frontWin = [
@@ -736,6 +925,9 @@ function buildVortex(group, m) {
   group.add(RBox(0.24, 0.012, 1.32, 0.006, whiteTrim, 0, 0.809, -0.42, 1));
   group.add(RBox(0.055, 0.012, 1.32, 0.006, whiteTrim, 0.24, 0.809, -0.42, 1));
   group.add(RBox(0.055, 0.012, 1.32, 0.006, whiteTrim, -0.24, 0.809, -0.42, 1));
+  addCabinInterior(group, { seatMat, dashMat, trim, chrome }, {
+    floorY: 0.265, seatZ: -0.22, seatX: 0.37, dashZ: 0.86, dashY: 0.5, width: 1.26, wheelX: 0.37, wheelY: 0.52, wheelZ: 0.55,
+  });
 
   // Rear wing
   const wingBlade = RBox(1.74, 0.055, 0.38, 0.025, carbon, 0, 1.075, -1.86);
@@ -765,6 +957,12 @@ function buildVortex(group, m) {
   group.add(RBox(1.84, 0.04, 0.32, 0.02, carbon, 0, -0.342, 1.95));
   group.add(RBox(1.04, 0.17, 0.055, 0.03, trim, 0, -0.215, 2.108));
   group.add(RBox(0.62, 0.115, 0.055, 0.028, trim, 0, -0.075, 2.132));
+  // Grille bars: a horizontal chrome slat and vertical dark dividers
+  group.add(RBox(0.94, 0.016, 0.03, 0.008, chrome, 0, -0.215, 2.136, 1));
+  group.add(RBox(0.54, 0.014, 0.03, 0.007, chrome, 0, -0.075, 2.163, 1));
+  for (const gx of [-0.3, -0.15, 0, 0.15, 0.3]) {
+    group.add(RBox(0.018, 0.15, 0.028, 0.006, trim, gx, -0.215, 2.138, 1));
+  }
   for (const side of [-1, 1]) {
     group.add(RBox(0.22, 0.13, 0.055, 0.03, trim, side * 0.69, -0.08, 2.065));
     // Main round headlights
@@ -783,7 +981,14 @@ function buildVortex(group, m) {
     slash.rotation.x = -0.16;
     group.add(slash);
     group.add(RBox(0.03, 0.06, 0.34, 0.02, trim, side * (half + 0.002), -0.14, -0.68));
+    // Door shut lines and handle
+    group.add(RBox(0.012, 0.3, 0.014, 0.006, trim, side * (half + 0.003), -0.015, 0.82, 1));
+    group.add(RBox(0.012, 0.3, 0.014, 0.006, trim, side * (half + 0.003), -0.015, -0.42, 1));
+    group.add(RBox(0.022, 0.028, 0.15, 0.01, trim, side * (half + 0.012), 0.135, -0.24, 1));
   }
+  // Fuel filler cap on the left rear quarter
+  group.add(cylinderX(0.058, 0.058, 0.018, paintDark, half + 0.003, 0.115, -1.62, 16));
+  group.add(cylinderX(0.048, 0.048, 0.024, chrome, half + 0.008, 0.115, -1.62, 16));
 
   addMirrors(group, paint, 0.945, 0.305, 0.63, trim);
 
@@ -806,6 +1011,21 @@ function buildVortex(group, m) {
   wiper.rotation.x = 0.55;
   group.add(wiper);
   group.add(cylinderZ(0.015, 0.03, 0.55, trim, -0.5, 0.9, -1.16, 6));
+  // Front wipers, roof fin and amber side repeaters
+  const fw1 = RBox(0.56, 0.022, 0.03, 0.01, trim, 0.12, 0.465, 0.8, 1);
+  fw1.rotation.x = 0.677;
+  fw1.rotation.z = 0.2;
+  group.add(fw1);
+  const fw2 = RBox(0.46, 0.022, 0.03, 0.01, trim, -0.26, 0.535, 0.7, 1);
+  fw2.rotation.x = 0.677;
+  fw2.rotation.z = -0.16;
+  group.add(fw2);
+  const fin = RBox(0.04, 0.08, 0.24, 0.02, trim, 0, 0.795, -0.9, 1);
+  fin.rotation.x = -0.3;
+  group.add(fin);
+  for (const side of [-1, 1]) {
+    group.add(RBox(0.018, 0.035, 0.1, 0.01, amberMat, side * (half + 0.006), 0.015, 0.88, 1));
+  }
 
   addSideDecals(group, spec, half, -0.035, -0.05, 0.44);
 }
@@ -815,7 +1035,7 @@ function buildVortex(group, m) {
    ========================================================================== */
 
 function buildBandit(group, m) {
-  const { paint, paintDark, glass, trim, carbon, chrome, headMat, tailMat, reverseMat, amberMat, whiteTrim } = m;
+  const { paint, paintDark, glass, trim, carbon, chrome, headMat, tailMat, reverseMat, amberMat, whiteTrim, seatMat, dashMat } = m;
   const spec = m.spec;
   const width = 1.94;
   const half = width / 2;
@@ -859,19 +1079,32 @@ function buildBandit(group, m) {
   body.castShadow = true;
   group.add(body);
 
-  const cabinOutline = [
-    [-1.58, 0.17],
-    [-1.47, 0.25],
+  // Muscular wheel-arch flares
+  for (const fl of [
+    ...archFlare(wheelZFront, archR, archY, bottom, half, paint, 0.05),
+    ...archFlare(wheelZRear, archR, archY, bottom, half, paint, 0.05),
+  ]) group.add(fl);
+
+  // Hollow greenhouse: roof slab, pillars and glass.
+  const roofOutline = [
+    [-0.86, 0.62],
     [-0.74, 0.635],
-    [-0.58, 0.675],
-    [0.0, 0.68],
-    [0.09, 0.645],
-    [0.58, 0.2],
-    [0.66, 0.17],
+    [-0.58, 0.678],
+    [0.0, 0.683],
+    [0.1, 0.648],
+    [0.1, 0.58],
+    [-0.8, 0.58],
   ];
-  const cabin = new THREE.Mesh(extrudeProfile(cabinOutline, 1.5, 0.028, 3), paint);
-  cabin.castShadow = true;
-  group.add(cabin);
+  const roof = new THREE.Mesh(extrudeProfile(roofOutline, 1.54, 0.03, 3), paint);
+  roof.castShadow = true;
+  group.add(roof);
+  for (const side of [-1, 1]) {
+    beam(group, [side * 0.63, 0.265, 0.675], [side * 0.53, 0.665, 0.055], 0.08, 0.065, paint, 0.025);
+    beam(group, [side * 0.525, 0.635, -0.72], [side * 0.645, 0.275, -1.63], 0.14, 0.075, paint, 0.03);
+    beam(group, [side * 0.754, 0.28, -0.315], [side * 0.745, 0.62, -0.315], 0.065, 0.055, trim, 0.015);
+    beam(group, [side * 0.755, 0.648, 0.06], [side * 0.735, 0.635, -0.76], 0.075, 0.055, paint, 0.02);
+    group.add(RBox(0.02, 0.03, 1.8, 0.012, chrome, side * 0.753, 0.225, -0.25, 1));
+  }
 
   const wx = 0.754;
   const frontWin = [
@@ -924,6 +1157,9 @@ function buildBandit(group, m) {
     bootStripe.rotation.x = -0.03;
     group.add(bootStripe);
   }
+  addCabinInterior(group, { seatMat, dashMat, trim, chrome }, {
+    floorY: 0.19, seatZ: -0.2, seatX: 0.37, dashZ: 0.52, dashY: 0.42, width: 1.3, wheelX: 0.37, wheelY: 0.45, wheelZ: 0.3,
+  });
 
   // Hood scoop
   const scoop = RBox(0.6, 0.14, 1.0, 0.045, carbon, 0, 0.26, 1.08);
@@ -938,6 +1174,12 @@ function buildBandit(group, m) {
   group.add(RBox(0.86, 0.18, 0.06, 0.035, trim, 0, 0.0, 2.405));
   group.add(RBox(1.2, 0.15, 0.06, 0.035, trim, 0, -0.2, 2.37));
   group.add(RBox(1.72, 0.065, 0.07, 0.025, chrome, 0, -0.115, 2.425));
+  // Lower grille bars
+  group.add(RBox(1.06, 0.014, 0.03, 0.007, chrome, 0, -0.17, 2.404, 1));
+  group.add(RBox(1.06, 0.014, 0.03, 0.007, chrome, 0, -0.23, 2.4, 1));
+  for (const gx of [-0.42, -0.21, 0, 0.21, 0.42]) {
+    group.add(RBox(0.02, 0.13, 0.028, 0.006, trim, gx, -0.2, 2.406, 1));
+  }
   const badge = cylinderZ(0.07, 0.07, 0.035, chrome, 0, 0.0, 2.445, 16);
   group.add(badge);
 
@@ -951,7 +1193,15 @@ function buildBandit(group, m) {
     group.add(RBox(0.12, 0.035, 0.04, 0.012, amberMat, side * 0.88, -0.05, 2.33, 1));
     group.add(RBox(0.075, 0.1, 1.75, 0.03, carbon, side * (half - 0.008), -0.31, 0.02));
     group.add(RBox(0.025, 0.085, 0.84, 0.03, trim, side * (half + 0.002), -0.13, -0.74));
+    // Door shut lines, chrome handle and side marker
+    group.add(RBox(0.012, 0.32, 0.014, 0.006, trim, side * (half + 0.003), -0.065, 0.82, 1));
+    group.add(RBox(0.012, 0.32, 0.014, 0.006, trim, side * (half + 0.003), -0.065, -0.52, 1));
+    group.add(RBox(0.022, 0.03, 0.16, 0.01, chrome, side * (half + 0.014), 0.085, -0.34, 1));
+    group.add(RBox(0.018, 0.04, 0.1, 0.01, amberMat, side * (half + 0.006), 0.02, 0.88, 1));
   }
+  // Fuel filler cap on the left rear quarter
+  group.add(cylinderX(0.07, 0.07, 0.018, paintDark, half + 0.003, 0.1, -1.7, 16));
+  group.add(cylinderX(0.062, 0.062, 0.024, chrome, half + 0.008, 0.1, -1.7, 16));
 
   addMirrors(group, paint, 0.975, 0.265, 0.4, trim);
 
@@ -981,5 +1231,363 @@ function buildBandit(group, m) {
   addExhaust(group, 0.46, -0.27, -2.4, 0.062, chrome, trim);
   addExhaust(group, -0.46, -0.27, -2.4, 0.062, chrome, trim);
 
+  // Front wipers resting on the windscreen and a low roof fin
+  const bw1 = RBox(0.6, 0.022, 0.03, 0.01, trim, 0.16, 0.335, 0.56, 1);
+  bw1.rotation.x = 0.64;
+  bw1.rotation.z = 0.2;
+  group.add(bw1);
+  const bw2 = RBox(0.48, 0.022, 0.03, 0.01, trim, -0.24, 0.405, 0.42, 1);
+  bw2.rotation.x = 0.64;
+  bw2.rotation.z = -0.16;
+  group.add(bw2);
+  const fin = RBox(0.035, 0.07, 0.2, 0.018, paintDark, 0, 0.695, -0.52, 1);
+  fin.rotation.x = -0.25;
+  group.add(fin);
+
   addSideDecals(group, spec, half, -0.035, -0.15, 0.46);
+}
+
+/* ==========================================================================
+   VIPERA SV — mid-engine supercar
+   ========================================================================== */
+
+function buildVipera(group, m) {
+  const { paint, paintDark, glass, trim, carbon, chrome, headMat, tailMat, reverseMat, amberMat, whiteTrim, seatMat, dashMat } = m;
+  const spec = m.spec;
+  const width = 1.98;
+  const half = width / 2;
+  const wheelZFront = 1.42;
+  const wheelZRear = -1.22;
+  const archR = 0.45;
+  const archY = -0.25;
+  const bottom = -0.34;
+
+  const topOutline = [
+    [-2.22, bottom],
+    [-2.28, -0.14],
+    [-2.26, 0.06],
+    [-2.16, 0.2],
+    [-1.9, 0.255],
+    [-1.25, 0.28],
+    [-0.55, 0.26],
+    [0.2, 0.2],
+    [0.78, 0.175],
+    [1.3, 0.115],
+    [1.82, 0.035],
+    [2.14, -0.04],
+    [2.26, -0.14],
+    [2.18, -0.28],
+    [2.02, bottom],
+  ];
+  const body = new THREE.Mesh(
+    makeLowerBody(topOutline, {
+      rearZ: -2.22, frontZ: 2.02, wheelZFront, wheelZRear, archR, archY, bottom, width, bevel: 0.045,
+    }),
+    paint
+  );
+  body.castShadow = true;
+  group.add(body);
+  for (const fl of [
+    ...archFlare(wheelZFront, archR, archY, bottom, half, paint, 0.05),
+    ...archFlare(wheelZRear, archR, archY, bottom, half, paint, 0.055),
+  ]) group.add(fl);
+
+  // Teardrop greenhouse: roof slab, pillars and glass
+  const roofOutline = [
+    [-0.72, 0.555],
+    [-0.6, 0.602],
+    [0.04, 0.604],
+    [0.2, 0.56],
+    [0.16, 0.5],
+    [-0.62, 0.5],
+  ];
+  const roof = new THREE.Mesh(extrudeProfile(roofOutline, 1.36, 0.03, 3), paint);
+  roof.castShadow = true;
+  group.add(roof);
+  const wx = 0.675;
+  for (const side of [-1, 1]) {
+    beam(group, [side * 0.61, 0.215, 0.9], [side * 0.53, 0.585, 0.22], 0.07, 0.06, paint, 0.022);
+    beam(group, [side * 0.52, 0.57, -0.64], [side * 0.64, 0.265, -1.17], 0.12, 0.075, paint, 0.03);
+    beam(group, [side * 0.675, 0.24, -0.27], [side * 0.66, 0.53, -0.27], 0.055, 0.05, trim, 0.014);
+    beam(group, [side * 0.66, 0.565, 0.16], [side * 0.65, 0.562, -0.66], 0.065, 0.05, paint, 0.018);
+    group.add(sideShape([[0.66, 0.2], [0.2, 0.548], [-0.21, 0.548], [-0.21, 0.2]], glass, side * wx));
+    group.add(sideShape([[-0.3, 0.2], [-0.3, 0.545], [-0.44, 0.545], [-0.92, 0.3], [-0.92, 0.2]], glass, side * wx));
+    group.add(RBox(0.02, 0.028, 1.4, 0.01, chrome, side * 0.678, 0.185, -0.15, 1));
+  }
+  group.add(quad([[-0.58, 0.235, 0.9], [0.58, 0.235, 0.9], [0.49, 0.632, 0.22], [-0.49, 0.632, 0.22]], glass));
+  group.add(quad([[-0.5, 0.31, -1.12], [0.5, 0.31, -1.12], [0.43, 0.6, -0.64], [-0.43, 0.6, -0.64]], glass));
+  addCabinInterior(group, { seatMat, dashMat, trim, chrome }, {
+    floorY: 0.195, seatZ: -0.2, seatX: 0.35, dashZ: 0.72, dashY: 0.36, width: 1.16, wheelX: 0.35, wheelY: 0.38, wheelZ: 0.45,
+  });
+
+  // Side skirts, intakes, door lines
+  for (const side of [-1, 1]) {
+    group.add(RBox(0.09, 0.1, 1.72, 0.03, carbon, side * (half - 0.02), -0.3, 0.06));
+    group.add(RBox(0.035, 0.1, 0.5, 0.02, carbon, side * (half - 0.005), -0.17, -0.86));
+    // Deep side air intake ahead of the rear wheel
+    group.add(RBox(0.06, 0.2, 0.42, 0.04, trim, side * (half - 0.012), 0.07, -0.62));
+    group.add(RBox(0.03, 0.03, 0.44, 0.014, paintDark, side * (half + 0.012), 0.17, -0.62));
+    group.add(RBox(0.022, 0.16, 0.035, 0.01, carbon, side * (half + 0.014), 0.07, -0.79, 1));
+    group.add(RBox(0.022, 0.16, 0.035, 0.01, carbon, side * (half + 0.014), 0.07, -0.45, 1));
+    group.add(RBox(0.022, 0.16, 0.035, 0.01, carbon, side * (half + 0.014), 0.07, -0.62, 1));
+    // Door shut lines and handle
+    group.add(RBox(0.012, 0.3, 0.014, 0.006, trim, side * (half + 0.004), -0.06, 0.76, 1));
+    group.add(RBox(0.012, 0.3, 0.014, 0.006, trim, side * (half + 0.004), -0.06, -0.3, 1));
+    group.add(RBox(0.02, 0.026, 0.15, 0.01, trim, side * (half + 0.012), 0.09, -0.16, 1));
+    // Lower vent blade behind the front wheel
+    group.add(RBox(0.025, 0.06, 0.28, 0.015, carbon, side * (half + 0.006), -0.16, 0.9));
+  }
+
+  // Front splitter, canards and intakes
+  group.add(RBox(1.94, 0.045, 0.38, 0.025, carbon, 0, -0.352, 2.08));
+  for (const side of [-1, 1]) {
+    group.add(RBox(0.07, 0.09, 0.28, 0.02, carbon, side * (half - 0.035), -0.295, 2.04));
+    group.add(RBox(0.44, 0.16, 0.06, 0.03, trim, side * 0.63, -0.17, 2.2));
+    group.add(RBox(0.025, 0.14, 0.04, 0.012, carbon, side * 0.5, -0.17, 2.225, 1));
+    group.add(RBox(0.025, 0.14, 0.04, 0.012, carbon, side * 0.72, -0.17, 2.215, 1));
+    // Swept LED headlights
+    const housing = RBox(0.44, 0.085, 0.075, 0.03, trim, side * 0.62, 0.045, 2.11);
+    housing.rotation.y = side * 0.3;
+    group.add(housing);
+    const lamp = RBox(0.38, 0.045, 0.065, 0.018, headMat, side * 0.625, 0.048, 2.14);
+    lamp.rotation.y = side * 0.3;
+    group.add(lamp);
+    group.add(cylinderZ(0.036, 0.036, 0.03, headMat, side * 0.5, 0.05, 2.165, 12));
+    group.add(cylinderZ(0.036, 0.036, 0.03, headMat, side * 0.68, 0.052, 2.15, 12));
+    // Vertical daytime light blade on the fender corner
+    const drl = RBox(0.045, 0.12, 0.03, 0.012, headMat, side * 0.845, 0.01, 2.02, 1);
+    drl.rotation.y = side * 0.45;
+    group.add(drl);
+  }
+  group.add(RBox(0.52, 0.1, 0.06, 0.025, trim, 0, -0.19, 2.25));
+  group.add(RBox(0.16, 0.03, 0.03, 0.01, chrome, 0, -0.06, 2.268, 1));
+  // Bonnet vents (dark recesses) and creases
+  for (const side of [-1, 1]) {
+    const vent = RBox(0.28, 0.022, 0.36, 0.01, trim, side * 0.42, 0.13, 1.42, 1);
+    vent.rotation.x = -0.115;
+    group.add(vent);
+    const crease = RBox(0.025, 0.012, 1.05, 0.006, paintDark, side * 0.72, 0.1, 1.5, 1);
+    crease.rotation.x = -0.14;
+    group.add(crease);
+  }
+  // Wipers and side mirrors
+  const vw1 = RBox(0.52, 0.02, 0.028, 0.01, trim, 0.14, 0.3, 0.8, 1);
+  vw1.rotation.x = 0.53;
+  vw1.rotation.z = 0.2;
+  group.add(vw1);
+  const vw2 = RBox(0.42, 0.02, 0.028, 0.01, trim, -0.26, 0.305, 0.8, 1);
+  vw2.rotation.x = 0.53;
+  vw2.rotation.z = -0.16;
+  group.add(vw2);
+  addMirrors(group, paint, 1.005, 0.28, 0.62, trim);
+
+  // Roof air scoop
+  group.add(RBox(0.26, 0.11, 0.44, 0.04, paintDark, 0, 0.655, -0.16));
+  group.add(RBox(0.18, 0.06, 0.05, 0.02, trim, 0, 0.655, 0.05, 1));
+
+  // Engine deck louvres
+  for (let i = 0; i < 6; i++) {
+    const slat = RBox(0.88 - i * 0.025, 0.02, 0.075, 0.01, trim, 0, 0.3 - i * 0.006, -1.16 - i * 0.14);
+    slat.rotation.x = -0.07;
+    group.add(slat);
+  }
+
+  // Low rear wing
+  const blade = RBox(1.74, 0.045, 0.3, 0.02, carbon, 0, 0.5, -2.02);
+  blade.rotation.x = -0.1;
+  group.add(blade);
+  for (const side of [-1, 1]) {
+    group.add(RBox(0.05, 0.22, 0.14, 0.02, carbon, side * 0.55, 0.37, -1.98));
+    group.add(RBox(0.035, 0.13, 0.36, 0.015, carbon, side * 0.88, 0.5, -2.02));
+  }
+
+  // Tail: light bar, wrap lamps, mesh and plate
+  group.add(RBox(1.82, 0.13, 0.055, 0.03, trim, 0, 0.075, -2.265));
+  group.add(RBox(1.62, 0.05, 0.035, 0.016, tailMat, 0, 0.105, -2.297));
+  for (const side of [-1, 1]) {
+    group.add(RBox(0.075, 0.14, 0.04, 0.016, tailMat, side * 0.845, 0.03, -2.255));
+    group.add(RBox(0.15, 0.03, 0.03, 0.01, reverseMat, side * 0.32, -0.03, -2.302, 1));
+    group.add(RBox(0.09, 0.035, 0.03, 0.01, amberMat, side * 0.54, -0.03, -2.302, 1));
+  }
+  addPlate(group, spec.plate, -0.085, -2.305, true);
+  for (let i = -3; i <= 3; i++) {
+    group.add(RBox(0.018, 0.12, 0.03, 0.006, carbon, i * 0.2, 0.0, -2.292, 1));
+  }
+
+  // Diffuser and twin centre exhausts
+  group.add(RBox(1.78, 0.1, 0.26, 0.025, carbon, 0, -0.3, -2.22));
+  for (const fx of [-0.66, -0.44, -0.22, 0, 0.22, 0.44, 0.66]) {
+    group.add(box(0.026, 0.12, 0.25, carbon, fx, -0.3, -2.24));
+  }
+  addExhaust(group, 0.115, -0.265, -2.29, 0.062, chrome, trim);
+  addExhaust(group, -0.115, -0.265, -2.29, 0.062, chrome, trim);
+
+  addSideDecals(group, spec, half, -0.03, 0.18, 0.4);
+}
+
+/* ==========================================================================
+   CALLA 500 — lightweight classic roadster
+   ========================================================================== */
+
+function buildCalla(group, m) {
+  const { paint, paintDark, glass, trim, carbon, chrome, headMat, tailMat, reverseMat, amberMat, whiteTrim, seatMat, dashMat } = m;
+  const spec = m.spec;
+  const width = 1.72;
+  const half = width / 2;
+  const wheelZFront = 1.18;
+  const wheelZRear = -1.16;
+  const archR = 0.42;
+  const archY = -0.24;
+  const bottom = -0.3;
+
+  const topOutline = [
+    [-1.94, bottom],
+    [-2.0, -0.13],
+    [-1.96, 0.02],
+    [-1.84, 0.13],
+    [-1.5, 0.16],
+    [-0.9, 0.15],
+    [-0.3, 0.13],
+    [0.3, 0.12],
+    [0.85, 0.125],
+    [1.32, 0.11],
+    [1.72, 0.075],
+    [1.92, 0.01],
+    [1.99, -0.09],
+    [1.93, -0.22],
+    [1.8, bottom],
+  ];
+  const body = new THREE.Mesh(
+    makeLowerBody(topOutline, {
+      rearZ: -1.94, frontZ: 1.8, wheelZFront, wheelZRear, archR, archY, bottom, width, bevel: 0.045,
+    }),
+    paint
+  );
+  body.castShadow = true;
+  group.add(body);
+  for (const fl of [
+    ...archFlare(wheelZFront, archR, archY, bottom, half, paint, 0.04),
+    ...archFlare(wheelZRear, archR, archY, bottom, half, paint, 0.04),
+  ]) group.add(fl);
+
+  // Open cockpit: dark tub and body-coloured coaming rails
+  group.add(RBox(1.14, 0.04, 0.92, 0.015, seatMat, 0, 0.13, -0.02));
+  for (const side of [-1, 1]) {
+    group.add(RBox(0.1, 0.065, 1.0, 0.03, paint, side * 0.57, 0.155, -0.02));
+    group.add(RBox(0.08, 0.1, 0.34, 0.035, paint, side * 0.6, 0.135, 0.55));
+  }
+
+  // Bucket seats, dashboard and steering wheel
+  for (const side of [-1, 1]) {
+    const x = side * 0.31;
+    group.add(RBox(0.42, 0.12, 0.5, 0.05, seatMat, x, 0.215, -0.06));
+    group.add(RBox(0.07, 0.15, 0.44, 0.03, seatMat, x + side * 0.18, 0.25, -0.06, 1));
+    group.add(RBox(0.07, 0.15, 0.44, 0.03, seatMat, x - side * 0.18, 0.25, -0.06, 1));
+    const back = RBox(0.42, 0.32, 0.12, 0.05, seatMat, x, 0.32, -0.34);
+    back.rotation.x = -0.2;
+    group.add(back);
+  }
+  group.add(RBox(1.24, 0.12, 0.22, 0.04, dashMat, 0, 0.27, 0.36));
+  group.add(RBox(0.3, 0.08, 0.14, 0.03, trim, 0.31, 0.345, 0.3));
+  const sw = new THREE.Group();
+  sw.add(new THREE.Mesh(new THREE.TorusGeometry(0.15, 0.02, 8, 22), trim));
+  sw.add(cylinderZ(0.045, 0.045, 0.05, chrome, 0, 0, 0, 12));
+  const spGeo = new THREE.BoxGeometry(0.028, 0.14, 0.02);
+  spGeo.translate(0, 0.07, 0);
+  for (const rot of [Math.PI / 2, Math.PI, -Math.PI / 2]) {
+    const spoke = new THREE.Mesh(spGeo, chrome);
+    spoke.rotation.z = rot;
+    sw.add(spoke);
+  }
+  sw.position.set(0.31, 0.41, 0.16);
+  sw.rotation.x = 0.55;
+  group.add(sw);
+  beam(group, [0.31, 0.39, 0.1], [0.31, 0.3, 0.32], 0.04, 0.04, dashMat, 0.012);
+
+  // Windscreen: raked glass with a chrome frame
+  group.add(quad([[-0.62, 0.16, 0.52], [0.62, 0.16, 0.52], [0.55, 0.45, 0.38], [-0.55, 0.45, 0.38]], glass));
+  for (const side of [-1, 1]) {
+    beam(group, [side * 0.625, 0.15, 0.525], [side * 0.555, 0.455, 0.38], 0.035, 0.035, chrome, 0.012);
+  }
+  beam(group, [-0.56, 0.458, 0.378], [0.56, 0.458, 0.378], 0.04, 0.04, chrome, 0.014);
+  const cw1 = RBox(0.3, 0.018, 0.025, 0.008, trim, 0.18, 0.18, 0.5, 1);
+  cw1.rotation.x = 0.5;
+  group.add(cw1);
+  const cw2 = RBox(0.26, 0.018, 0.025, 0.008, trim, -0.16, 0.19, 0.49, 1);
+  cw2.rotation.x = 0.5;
+  group.add(cw2);
+
+  // Rear deck humps, folded soft top and chrome roll hoops
+  for (const side of [-1, 1]) {
+    const hump = RBox(0.36, 0.2, 0.66, 0.095, paint, side * 0.34, 0.2, -0.86);
+    hump.rotation.x = -0.06;
+    group.add(hump);
+  }
+  group.add(RBox(1.0, 0.09, 0.22, 0.04, trim, 0, 0.2, -0.6));
+  const hoopGeo = new THREE.TorusGeometry(0.15, 0.02, 6, 16, Math.PI);
+  for (const side of [-1, 1]) {
+    const hoop = new THREE.Mesh(hoopGeo, chrome);
+    hoop.position.set(side * 0.31, 0.24, -0.46);
+    group.add(hoop);
+  }
+
+  // Bonnet stripe and creases
+  const stripe = RBox(0.2, 0.012, 1.42, 0.006, whiteTrim, 0, 0.128, 0.98, 1);
+  stripe.rotation.x = 0.06;
+  group.add(stripe);
+  for (const side of [-1, 1]) {
+    const crease = RBox(0.03, 0.012, 1.1, 0.006, paintDark, side * 0.4, 0.128, 1.02, 1);
+    crease.rotation.x = 0.06;
+    group.add(crease);
+  }
+
+  // Chrome side trim, door lines, handles and round mirrors
+  for (const side of [-1, 1]) {
+    group.add(RBox(0.016, 0.03, 1.55, 0.01, chrome, side * (half + 0.004), 0.03, -0.1, 1));
+    group.add(RBox(0.012, 0.25, 0.014, 0.006, trim, side * (half + 0.003), -0.02, 0.62, 1));
+    group.add(RBox(0.012, 0.25, 0.014, 0.006, trim, side * (half + 0.003), -0.02, -0.38, 1));
+    group.add(RBox(0.026, 0.028, 0.14, 0.01, chrome, side * (half + 0.014), 0.075, -0.2, 1));
+    group.add(RBox(0.12, 0.04, 0.05, 0.018, chrome, side * (half + 0.025), 0.19, 0.42, 1));
+    group.add(cylinderZ(0.065, 0.065, 0.1, chrome, side * (half + 0.055), 0.235, 0.42, 14));
+  }
+  // Fuel filler cap on the left front of the rear arch
+  group.add(cylinderX(0.062, 0.062, 0.02, chrome, half + 0.006, 0.085, -0.64, 16));
+
+  // Front: chrome bumper, oval grille, fender-mounted round headlights
+  group.add(RBox(1.5, 0.075, 0.09, 0.035, chrome, 0, -0.17, 2.0));
+  for (const side of [-1, 1]) {
+    group.add(RBox(0.06, 0.15, 0.1, 0.025, chrome, side * 0.42, -0.16, 2.01));
+    group.add(cylinderZ(0.2, 0.2, 0.14, paint, side * 0.55, 0.055, 1.88, 22));
+    group.add(cylinderZ(0.17, 0.17, 0.035, chrome, side * 0.55, 0.055, 1.96, 22));
+    group.add(cylinderZ(0.145, 0.145, 0.03, headMat, side * 0.55, 0.055, 1.972, 22));
+    group.add(RBox(0.13, 0.045, 0.05, 0.02, amberMat, side * 0.68, -0.075, 1.93, 1));
+  }
+  group.add(RBox(0.8, 0.22, 0.06, 0.085, chrome, 0, -0.03, 1.965));
+  group.add(RBox(0.7, 0.15, 0.065, 0.06, trim, 0, -0.03, 1.985));
+  for (const gy of [-0.075, -0.03, 0.015]) {
+    group.add(RBox(0.64, 0.016, 0.03, 0.008, chrome, 0, gy, 2.012, 1));
+  }
+  group.add(RBox(0.14, 0.05, 0.03, 0.015, chrome, 0, -0.03, 2.02, 1));
+
+  // Rear: chrome bumper, round lamps, boot rack, plate and exhaust
+  group.add(RBox(1.5, 0.075, 0.09, 0.035, chrome, 0, -0.15, -2.0));
+  for (const side of [-1, 1]) {
+    group.add(RBox(0.06, 0.14, 0.1, 0.025, chrome, side * 0.42, -0.14, -2.01));
+    for (const [lx, r, mat] of [[0.5, 0.07, tailMat], [0.67, 0.058, tailMat], [0.36, 0.04, reverseMat]]) {
+      group.add(cylinderZ(r + 0.022, r + 0.022, 0.06, chrome, side * lx, 0.05, -1.955, 16));
+      group.add(cylinderZ(r, r, 0.03, mat, side * lx, 0.05, -1.985, 16));
+    }
+    group.add(RBox(0.1, 0.035, 0.04, 0.012, amberMat, side * 0.76, -0.04, -1.93, 1));
+  }
+  addPlate(group, spec.plate, -0.055, -2.02, true);
+  for (const ry of [0.2, 0.235]) {
+    group.add(RBox(0.72, 0.022, 0.03, 0.01, chrome, 0, ry, -1.66, 1));
+  }
+  for (const side of [-1, 1]) {
+    group.add(RBox(0.03, 0.06, 0.03, 0.01, chrome, side * 0.3, 0.18, -1.66, 1));
+    group.add(RBox(0.03, 0.06, 0.03, 0.01, chrome, side * 0.3, 0.18, -1.5, 1));
+  }
+  addExhaust(group, 0.46, -0.255, -1.985, 0.056, chrome, trim);
+
+  addSideDecals(group, spec, half, 0.0, -0.02, 0.36);
 }

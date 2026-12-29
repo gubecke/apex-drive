@@ -18,17 +18,64 @@
  * Supported `record()` events:
  *   'race'     { mode: 'timeAttack' | 'duel', time, medal: 'gold' | 'silver'
  *                | 'bronze' | 'finisher', newBest, style, won }
+ *   'cup'      { won, champion }          // cup round finished / cup won
  *   'free'     { }                        // free roam session started
  *   'drift'    { points }                 // one banked drift combo
  *   'coin'     { collected, total }       // sun coin picked up (counts are totals so far)
  *   'zone'     { id, score, total }       // drift zone cleared, total = number of zones
  *   'trap'     { id, speedKmh, grade }    // grade: 'gold' | 'silver' | 'bronze' | 'run'
+ *   'delivery' { }                        // free roam delivery run completed
+ *   'photo'    { }                        // free roam photo taken
  *   'gamepad'  { }                        // first gamepad input seen
- *   Purchases are reported internally by `buyPaint(id)`.
+ *   Purchases are reported internally by `buyPaint(id)` and `buyUpgrade(carId, id)`.
  */
 
 export const PROGRESS_STORAGE_KEY = 'apexdrive.progress.v1';
 export const PROGRESS_VERSION = 1;
+
+/**
+ * Car upgrades bought with style points. Each car has its own levels.
+ * Levels change the physics spec through applyUpgrades(spec, levels).
+ */
+export const UPGRADE_MAX_LEVEL = 3;
+export const UPGRADES = [
+  { id: 'engine', name: 'ENGINE', desc: 'More torque', costs: [450, 900, 1600] },
+  { id: 'tyres', name: 'TYRES', desc: 'More grip', costs: [400, 800, 1400] },
+  { id: 'brakes', name: 'BRAKES', desc: 'Stronger brakes', costs: [350, 700, 1200] },
+];
+
+const UPGRADE_BY_ID = new Map(UPGRADES.map((u) => [u.id, u]));
+
+export function emptyUpgrades() {
+  return { engine: 0, tyres: 0, brakes: 0 };
+}
+
+/**
+ * Effective physics spec for a car with its upgrade levels. Returns the same
+ * object when nothing is installed. Never changes the base CAR_SPECS entry.
+ */
+export function applyUpgrades(spec, levels) {
+  const lv = levels || {};
+  const engine = Math.max(0, Math.min(UPGRADE_MAX_LEVEL, Math.floor(Number(lv.engine) || 0)));
+  const tyres = Math.max(0, Math.min(UPGRADE_MAX_LEVEL, Math.floor(Number(lv.tyres) || 0)));
+  const brakes = Math.max(0, Math.min(UPGRADE_MAX_LEVEL, Math.floor(Number(lv.brakes) || 0)));
+  if (!engine && !tyres && !brakes) return spec;
+  const out = { ...spec, stats: { ...spec.stats }, upgradeLevels: { engine, tyres, brakes } };
+  if (engine) {
+    out.maxTorque = Math.round(spec.maxTorque * (1 + 0.06 * engine));
+    out.stats.power = Math.min(100, Math.round(spec.stats.power + engine * 4));
+  }
+  if (tyres) {
+    out.gripFront = spec.gripFront * (1 + 0.05 * tyres);
+    out.gripRear = spec.gripRear * (1 + 0.05 * tyres);
+    out.stats.grip = Math.min(100, Math.round(spec.stats.grip + tyres * 4));
+  }
+  if (brakes) {
+    out.brakeForce = spec.brakeForce * (1 + 0.07 * brakes);
+    out.stats.drift = Math.min(100, Math.round(spec.stats.drift + brakes * 2));
+  }
+  return out;
+}
 
 /**
  * Premium finishes. The car paint system renders a single flat colour per
@@ -147,6 +194,34 @@ export const ACHIEVEMENTS = [
     styleReward: 50,
     test: (s) => s.stats.gamepad === true,
   },
+  {
+    id: 'cup_champion',
+    name: 'CUP CHAMPION',
+    desc: 'Win a championship cup.',
+    styleReward: 800,
+    test: (s) => s.stats.cupsWon >= 1,
+  },
+  {
+    id: 'courier',
+    name: 'COURIER',
+    desc: 'Complete a delivery run in Free Roam.',
+    styleReward: 150,
+    test: (s) => s.stats.deliveries >= 1,
+  },
+  {
+    id: 'postcard',
+    name: 'POSTCARD',
+    desc: 'Take a photo at a photo spot.',
+    styleReward: 150,
+    test: (s) => s.stats.photos >= 1,
+  },
+  {
+    id: 'tuner',
+    name: 'TUNER',
+    desc: 'Buy a car upgrade in the garage.',
+    styleReward: 100,
+    test: (s) => s.stats.upgradesBought >= 1,
+  },
 ];
 
 const ACHIEVEMENT_BY_ID = new Map(ACHIEVEMENTS.map((a) => [a.id, a]));
@@ -200,6 +275,8 @@ function defaultStats() {
     timeAttackFinishes: 0,
     duels: 0,
     wins: 0,
+    cups: 0,
+    cupsWon: 0,
     newBests: 0,
     freeRuns: 0,
     bestTime: null,
@@ -212,7 +289,10 @@ function defaultStats() {
     zonesTotal: 0,
     traps: {},
     trapGolds: 0,
+    deliveries: 0,
+    photos: 0,
     spent: 0,
+    upgradesBought: 0,
     gamepad: false,
   };
 }
@@ -223,9 +303,19 @@ function defaultState() {
     styleBank: 0,
     styleLifetime: 0,
     ownedPaints: [],
+    upgrades: {},
     achievements: {},
     stats: defaultStats(),
   };
+}
+
+function cleanUpgradeLevels(raw) {
+  const out = emptyUpgrades();
+  if (!raw || typeof raw !== 'object') return out;
+  for (const id of Object.keys(out)) {
+    out[id] = Math.max(0, Math.min(UPGRADE_MAX_LEVEL, toInt(raw[id])));
+  }
+  return out;
 }
 
 function sanitizeState(raw) {
@@ -247,12 +337,21 @@ function sanitizeState(raw) {
     }
   }
 
+  if (raw.upgrades && typeof raw.upgrades === 'object') {
+    for (const carId of Object.keys(raw.upgrades).slice(0, 16)) {
+      const lv = cleanUpgradeLevels(raw.upgrades[carId]);
+      if (lv.engine || lv.tyres || lv.brakes) base.upgrades[String(carId).slice(0, 24)] = lv;
+    }
+  }
+
   const rs = raw.stats && typeof raw.stats === 'object' ? raw.stats : {};
   const st = base.stats;
   st.races = toInt(rs.races);
   st.timeAttackFinishes = toInt(rs.timeAttackFinishes);
   st.duels = toInt(rs.duels);
   st.wins = toInt(rs.wins);
+  st.cups = toInt(rs.cups);
+  st.cupsWon = toInt(rs.cupsWon);
   st.newBests = toInt(rs.newBests);
   st.freeRuns = toInt(rs.freeRuns);
   st.bestTime = toTime(rs.bestTime);
@@ -265,7 +364,10 @@ function sanitizeState(raw) {
   st.zonesTotal = toInt(rs.zonesTotal);
   st.traps = clampNumberMap(rs.traps);
   st.trapGolds = toInt(rs.trapGolds);
+  st.deliveries = toInt(rs.deliveries);
+  st.photos = toInt(rs.photos);
   st.spent = toInt(rs.spent);
+  st.upgradesBought = toInt(rs.upgradesBought);
   st.gamepad = rs.gamepad === true;
   return base;
 }
@@ -447,6 +549,58 @@ export class ProgressStore {
     return { ok: true, bank: this.state.styleBank, paint, unlocked };
   }
 
+  /* -------------------------------------------------------------- upgrades */
+
+  /** Upgrade levels for one car: { engine, tyres, brakes } each 0..3. */
+  getUpgrades(carId) {
+    const src = this.state.upgrades[String(carId)];
+    return cleanUpgradeLevels(src);
+  }
+
+  /** All upgrade options for one car with level, next cost and affordability. */
+  getUpgradeCatalog(carId) {
+    const lv = this.getUpgrades(carId);
+    return UPGRADES.map((u) => {
+      const level = lv[u.id] || 0;
+      const maxed = level >= UPGRADE_MAX_LEVEL;
+      const cost = maxed ? null : u.costs[Math.min(level, u.costs.length - 1)];
+      return {
+        ...u,
+        level,
+        maxed,
+        cost,
+        maxLevel: UPGRADE_MAX_LEVEL,
+        affordable: !maxed && this.state.styleBank >= cost,
+      };
+    });
+  }
+
+  /**
+   * Buys the next level of one upgrade for a car.
+   * Returns `{ ok, reason?, bank, upgrade?, level?, missing?, unlocked? }` with
+   * reason 'unknown' | 'max' | 'poor'.
+   */
+  buyUpgrade(carId, upgradeId) {
+    const def = UPGRADE_BY_ID.get(upgradeId);
+    const key = String(carId || '').slice(0, 24);
+    if (!def || !key) return { ok: false, reason: 'unknown', bank: this.state.styleBank };
+    const lv = this.getUpgrades(key);
+    const level = lv[upgradeId] || 0;
+    if (level >= UPGRADE_MAX_LEVEL) return { ok: false, reason: 'max', bank: this.state.styleBank, upgrade: def, level };
+    const cost = def.costs[Math.min(level, def.costs.length - 1)];
+    if (this.state.styleBank < cost) {
+      return { ok: false, reason: 'poor', bank: this.state.styleBank, missing: cost - this.state.styleBank, upgrade: def, level };
+    }
+    this.state.styleBank -= cost;
+    this.state.stats.spent += cost;
+    this.state.stats.upgradesBought += 1;
+    lv[upgradeId] = level + 1;
+    this.state.upgrades[key] = lv;
+    const unlocked = this._checkAchievements();
+    this.save();
+    return { ok: true, bank: this.state.styleBank, upgrade: def, level: level + 1, unlocked };
+  }
+
   /* ---------------------------------------------------------------- events */
 
   /** Convenience wrapper: reports a finished Time Attack race or Duel. */
@@ -492,6 +646,22 @@ export class ProgressStore {
       }
       case 'free': {
         st.freeRuns += 1;
+        dirty = true;
+        break;
+      }
+      case 'cup': {
+        st.cups += 1;
+        if (p.won) st.cupsWon += 1;
+        dirty = true;
+        break;
+      }
+      case 'delivery': {
+        st.deliveries += 1;
+        dirty = true;
+        break;
+      }
+      case 'photo': {
+        st.photos += 1;
         dirty = true;
         break;
       }

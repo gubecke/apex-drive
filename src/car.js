@@ -53,8 +53,18 @@ export class Car {
 
     const glowTex = headlightGlowTexture();
     this.headGlows = [];
-    const zFront = spec.kind === 'bandit' ? 2.38 : spec.kind === 'vortex' ? 2.07 : 2.26;
-    const xs = spec.kind === 'bandit' ? [-0.72, -0.48, 0.48, 0.72] : [-0.58, 0.58];
+    const glowCfg =
+      spec.kind === 'bandit'
+        ? { z: 2.38, y: 0.04, xs: [-0.72, -0.48, 0.48, 0.72] }
+        : spec.kind === 'vortex'
+          ? { z: 2.07, y: 0.03, xs: [-0.58, 0.58] }
+          : spec.kind === 'vipera'
+            ? { z: 2.2, y: 0.04, xs: [-0.62, 0.62] }
+            : spec.kind === 'calla'
+              ? { z: 2.03, y: 0.06, xs: [-0.55, 0.55] }
+              : { z: 2.26, y: 0.035, xs: [-0.58, 0.58] };
+    const zFront = glowCfg.z;
+    const xs = glowCfg.xs;
     for (const x of xs) {
       const mat = new THREE.SpriteMaterial({
         map: glowTex,
@@ -66,7 +76,7 @@ export class Car {
         toneMapped: false,
       });
       const sprite = new THREE.Sprite(mat);
-      sprite.position.set(x, spec.kind === 'vortex' ? 0.03 : 0.035, zFront);
+      sprite.position.set(x, glowCfg.y, zFront);
       sprite.scale.set(0.85, 0.85, 1);
       this.group.add(sprite);
       this.headGlows.push(sprite);
