@@ -3,16 +3,24 @@ import { clamp } from './utils.js';
 import { ROAD_HALF } from './track.js';
 
 /**
- * Free Roam goals for APEX DRIVE — Sunset Circuit.
+ * Free Roam goals for APEX DRIVE.
  *
- * Adds three kinds of objectives on the island:
- *   - 3 drift zones on corners (accumulate drift score inside the zone)
- *   - 3 speed traps on straights (top speed measured between the arches)
- *   - 12 collectible Sun Coins placed off-road along the lap
+ * Adds three kinds of objectives on the active circuit:
+ *   - drift zones on corners (accumulate drift score inside the zone)
+ *   - speed traps on straights (top speed measured between the arches)
+ *   - collectible Sun Coins placed off-road along the lap
+ *
+ * The goal layout is per circuit and comes from the `layout` option:
+ *   { zones: [{ id, name, s0, s1, target }],
+ *     traps: [{ id, name, s0, s1, thresholds: { gold, silver, bronze } }],
+ *     coins: [{ offset, lateral }] }
+ * Without a layout the class falls back to the original Sunset Circuit
+ * defaults (DRIFT_ZONES, SPEED_TRAPS, COIN_SPOTS): 3 drift zones, 3 speed
+ * traps and 12 Sun Coins. All counts come from the arrays themselves.
  *
  * All positions are defined as lap offsets (metres from the start line) and
  * lateral offsets, then resolved with track.poseFromStart() so they follow
- * the circuit automatically.
+ * whichever circuit is loaded automatically.
  *
  * The class is purely visual + logical: it never awards style points or plays
  * sounds. main.js reads the returned events and updates the HUD / audio / save.
@@ -189,11 +197,16 @@ function relativeOffset(track, meters) {
    -------------------------------------------------------------------------- */
 
 export class IslandGoals {
-  constructor(scene, track, { quality = 'high' } = {}) {
+  constructor(scene, track, { quality = 'high', layout = null } = {}) {
     this.scene = scene;
     this.track = track;
     this.quality = quality === 'low' ? 'low' : 'high';
     this.active = true;
+
+    // Per-circuit goals: use the layout when given, else the Sunset defaults.
+    const zoneDefs = layout && Array.isArray(layout.zones) && layout.zones.length ? layout.zones : DRIFT_ZONES;
+    const trapDefs = layout && Array.isArray(layout.traps) && layout.traps.length ? layout.traps : SPEED_TRAPS;
+    const coinDefs = layout && Array.isArray(layout.coins) && layout.coins.length ? layout.coins : COIN_SPOTS;
 
     this.group = new THREE.Group();
     this.group.name = 'island-goals';
@@ -206,9 +219,9 @@ export class IslandGoals {
 
     this._initAssets();
 
-    this._zones = DRIFT_ZONES.map((def, i) => this._buildZone(def, i));
-    this._traps = SPEED_TRAPS.map((def, i) => this._buildTrap(def, i));
-    this._coins = COIN_SPOTS.map((def, i) => this._buildCoin(def, i));
+    this._zones = zoneDefs.map((def, i) => this._buildZone(def, i));
+    this._traps = trapDefs.map((def, i) => this._buildTrap(def, i));
+    this._coins = coinDefs.map((def, i) => this._buildCoin(def, i));
 
     if (scene && typeof scene.add === 'function') scene.add(this.group);
     if (this.quality === 'low') this.setQuality('low');

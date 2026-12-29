@@ -59,7 +59,7 @@ export const ACHIEVEMENTS = [
   {
     id: 'gold_medal',
     name: 'GOLDEN HOUR',
-    desc: 'Earn a gold medal on the Sunset Circuit.',
+    desc: 'Earn a gold medal on any circuit.',
     styleReward: 500,
     test: (s) => s.stats.medals.gold >= 1,
   },

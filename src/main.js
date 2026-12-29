@@ -23,6 +23,7 @@ import { AutoPerfMonitor } from './autoperf.js';
 import { IslandGoals } from './goals.js';
 import { RivalCar, createLapTracker } from './rival.js';
 import { ProgressStore, PREMIUM_PAINTS } from './progression.js';
+import { CIRCUITS, DEFAULT_CIRCUIT_ID, getCircuit, getCircuitRuntime, targetsFor, goalLayoutFor, circuitOutline } from './circuits.js';
 import { clamp, damp, formatTime, smoothstep } from './utils.js';
 
 const FIXED_STEP = 1 / 60;
@@ -80,6 +81,7 @@ const defaultSettings = {
   paints: {},
   camera: 0,
   music: true,
+  circuit: DEFAULT_CIRCUIT_ID,
 };
 
 const settings = { ...defaultSettings, ...loadJSON(STORAGE_SETTINGS, {}) };
@@ -89,9 +91,15 @@ settings.camera = clamp(Number(settings.camera) || 0, 0, CAMS.length - 1);
 settings.quality = settings.quality === 'low' ? 'low' : 'high';
 settings.touch = !!settings.touch;
 settings.music = settings.music !== false;
+if (!CIRCUITS.some((c) => c.id === settings.circuit)) settings.circuit = DEFAULT_CIRCUIT_ID;
 const bestTimes = loadJSON(STORAGE_BEST, {});
 const saveSettings = () => saveJSON(STORAGE_SETTINGS, settings);
 const saveBest = () => saveJSON(STORAGE_BEST, bestTimes);
+// Best times and ghosts are stored per circuit. The original Sunset Circuit
+// keeps the legacy keys so old saves keep working.
+const bestKey = (specId, cid = circuitId) => (cid === DEFAULT_CIRCUIT_ID ? specId : `${cid}:${specId}`);
+const goalsStorageKey = (cid = circuitId) => (cid === DEFAULT_CIRCUIT_ID ? STORAGE_GOALS : `${STORAGE_GOALS}.${cid}`);
+const titleCase = (name) => String(name).toLowerCase().replace(/\b\w/g, (m) => m.toUpperCase());
 
 /* --------------------------------------------------------------------------
    Game state
@@ -102,6 +110,9 @@ let scene = null;
 let camera = null;
 let physics = null;
 let track = null;
+let circuit = null; // active circuit definition (src/circuits.js)
+let circuitRuntime = null; // paces, targets and Free Roam goals for the active circuit
+let circuitId = DEFAULT_CIRCUIT_ID;
 let env = null;
 let postfx = null;
 let fx = null;
@@ -216,6 +227,15 @@ function cacheUI() {
     btnFree: $('btn-free'),
     btnDuel: $('btn-duel'),
     btnHelp: $('btn-help'),
+    btnCircuit: $('btn-circuit'),
+    circuitSelect: $('circuit-select'),
+    circuitGrid: $('circuit-grid'),
+    circuitCurrentName: $('circuit-current-name'),
+    btnCircuitClose: $('btn-circuit-close'),
+    menuKicker: $('menu-kicker'),
+    brandCircuit: $('brand-circuit'),
+    minimapLabel: $('minimap-label'),
+    helpLead: $('help-lead'),
     splitDelta: $('split-delta'),
     duelChip: $('duel-chip'),
     duelPos: $('duel-pos'),
@@ -376,7 +396,10 @@ async function boot() {
     physics = new RAPIER.World({ x: 0, y: -9.81, z: 0 });
     physics.timestep = FIXED_STEP;
 
-    track = new Track(scene, renderer);
+    circuit = getCircuit(settings.circuit);
+    circuitId = circuit.id;
+    circuitRuntime = getCircuitRuntime(circuit);
+    track = new Track(scene, renderer, circuit);
     track.addColliders(physics, RAPIER);
     gateObjects = [];
     for (let i = 0; i < GATE_COUNT; i++) gateObjects[i] = track.getGate(i);
@@ -398,8 +421,8 @@ async function boot() {
     perfMonitor = new AutoPerfMonitor();
 
     try {
-      goals = new IslandGoals(scene, track, { quality: settings.quality });
-      goals.loadSave(loadJSON(STORAGE_GOALS, {}));
+      goals = new IslandGoals(scene, track, { quality: settings.quality, layout: goalLayoutFor(circuitId) });
+      goals.loadSave(loadJSON(goalsStorageKey(), {}));
       goals.setActive(false);
     } catch (err) {
       console.warn('Free roam goals unavailable:', err);
@@ -412,7 +435,12 @@ async function boot() {
     createSelectedCar();
     try {
       const rivalSpec = CAR_SPECS.find((s) => s.id === 'bandit') || CAR_SPECS[0];
-      rival = new RivalCar(scene, track, { spec: rivalSpec, paintHex: 0x24324f, quality: settings.quality });
+      rival = new RivalCar(scene, track, {
+        spec: rivalSpec,
+        paintHex: 0x24324f,
+        quality: settings.quality,
+        options: { cruiseKmh: circuitRuntime.rival.cruiseKmh },
+      });
       rival.setVisible(false);
       lapTracker = createLapTracker(track);
     } catch (err) {
@@ -421,6 +449,8 @@ async function boot() {
       lapTracker = null;
     }
     buildMinimap();
+    buildCircuitCards();
+    updateCircuitUI();
 
     wireEvents();
     syncSettingsUI();
@@ -574,9 +604,9 @@ function updateGarageUI() {
   }
 
   updateStyleBankUI();
-  const best = bestTimes[spec.id];
+  const best = bestTimes[bestKey(spec.id)];
   setText(ui.menuBest, Number.isFinite(best) ? formatTime(best) : '--:--.--');
-  setText(ui.menuTarget, formatTime(spec.targets.gold));
+  setText(ui.menuTarget, formatTime(targetsFor(spec, circuitId).gold));
 }
 
 function updateStyleBankUI() {
@@ -1035,11 +1065,13 @@ function enterMenu() {
   resetControls();
   hide(ui.pause);
   hide(ui.help);
+  hide(ui.circuitSelect);
   hide(ui.results);
   hide(ui.hud);
   hide(ui.countdown);
   hide(ui.wrongWay);
   show(ui.menu);
+  updateCircuitUI();
   cancelDrift();
   drift.pending = 0;
   if (car) {
@@ -1110,7 +1142,7 @@ function startRace(newMode) {
   if (mode === 'timeAttack') {
     ghostRecorder = new GhostRecorder({ sampleRate: 20 });
     runSplits = new Array(10).fill(null);
-    ghostData = loadGhost(car.spec.id);
+    ghostData = loadGhost(car.spec.id, circuitId);
   } else {
     ghostRecorder = null;
     ghostData = null;
@@ -1217,10 +1249,11 @@ function finishRace() {
   state = 'finished';
   const finalTime = raceTime;
   const spec = car.spec;
-  const previous = bestTimes[spec.id];
+  const key = bestKey(spec.id);
+  const previous = bestTimes[key];
   const isNewBest = !Number.isFinite(previous) || finalTime < previous;
   if (isNewBest) {
-    bestTimes[spec.id] = finalTime;
+    bestTimes[key] = finalTime;
     saveBest();
   }
   // Finish ghost recording: a new best time becomes the ghost to chase.
@@ -1228,11 +1261,11 @@ function finishRace() {
   if (isNewBest && ghostRecorder) {
     const data = ghostRecorder.finish(finalTime, runSplits);
     if (data) {
-      saveGhost(spec.id, data);
+      saveGhost(spec.id, data, circuitId);
       ghostData = data;
     }
   }
-  const t = spec.targets;
+  const t = targetsFor(spec, circuitId);
   let medal = 'finisher';
   if (finalTime <= t.gold) medal = 'gold';
   else if (finalTime <= t.silver) medal = 'silver';
@@ -1255,7 +1288,7 @@ function finishRace() {
 
   pendingResults = {
     time: finalTime,
-    best: bestTimes[spec.id],
+    best: bestTimes[key],
     isNewBest,
     topSpeed,
     style: Math.floor(styleTotal) + bonus,
@@ -1304,7 +1337,7 @@ function finishDuel(won) {
     gap: gapM,
     rivalTime,
     time: finalTime,
-    best: bestTimes[car.spec.id],
+    best: bestTimes[bestKey(car.spec.id)],
     isNewBest: false,
     topSpeed,
     style: Math.floor(styleTotal) + bonus,
@@ -1334,7 +1367,7 @@ function showResults() {
   const spec = car.spec;
   const duel = !!r.duel;
   setText(ui.resultsKicker, duel ? 'DUEL COMPLETE' : 'TIME ATTACK COMPLETE');
-  setText(ui.resultsTitle, duel ? (r.won ? 'VICTORY' : 'DEFEATED') : 'SUNSET CIRCUIT');
+  setText(ui.resultsTitle, duel ? (r.won ? 'VICTORY' : 'DEFEATED') : circuit.name);
   setText(ui.resultsTime, formatTime(r.time));
   ui.resultsNewBest.classList.toggle('is-hidden', duel ? false : !r.isNewBest);
   if (duel) {
@@ -1349,9 +1382,10 @@ function showResults() {
   ui.resultsSpeed.innerHTML = `${Math.round(r.topSpeed)} <small>KM/H</small>`;
   setText(ui.resultsStyle, r.style.toLocaleString('en-US'));
   setText(ui.resultsCar, spec.name);
-  setText(ui.resultsGold, spec.targets.gold.toFixed(2));
-  setText(ui.resultsSilver, spec.targets.silver.toFixed(2));
-  setText(ui.resultsBronze, spec.targets.bronze.toFixed(2));
+  const targets = targetsFor(spec, circuitId);
+  setText(ui.resultsGold, targets.gold.toFixed(2));
+  setText(ui.resultsSilver, targets.silver.toFixed(2));
+  setText(ui.resultsBronze, targets.bronze.toFixed(2));
   if (ui.resultsTargets) ui.resultsTargets.classList.toggle('is-hidden', duel);
   const medalClass = r.medal === 'gold' ? 'medal' : `medal ${r.medal}`;
   ui.resultsMedal.className = duel ? 'medal is-hidden' : medalClass;
@@ -1662,7 +1696,7 @@ function handleGoalEvents(events) {
       }
     }
   }
-  if (changed) saveJSON(STORAGE_GOALS, goals.getSave());
+  if (changed) saveJSON(goalsStorageKey(), goals.getSave());
 }
 
 /* --------------------------------------------------------------------------
@@ -2186,6 +2220,119 @@ function drawMinimap() {
 }
 
 /* --------------------------------------------------------------------------
+   Circuit select
+   -------------------------------------------------------------------------- */
+
+function updateCircuitUI() {
+  if (!circuit) return;
+  const c = circuit;
+  const pretty = titleCase(c.name);
+  if (ui.circuitCurrentName) setText(ui.circuitCurrentName, c.name);
+  if (ui.brandCircuit) setText(ui.brandCircuit, c.name);
+  if (ui.minimapLabel) setText(ui.minimapLabel, c.name);
+  if (ui.menuKicker) setText(ui.menuKicker, `${c.region.toUpperCase()} · ${c.name}`);
+  if (ui.helpLead) {
+    setText(
+      ui.helpLead,
+      `Race through all 10 gates on the ${pretty} and cross the finish gantry. The clock starts when the lights turn green. Free Roam removes the timer so you can learn the track and chase drift style points.`
+    );
+  }
+  document.title = `Apex Drive — ${pretty}`;
+}
+
+function buildCircuitCards() {
+  if (!ui.circuitGrid) return;
+  ui.circuitGrid.innerHTML = '';
+  for (const c of CIRCUITS) {
+    const rt = getCircuitRuntime(c.id);
+    const outline = circuitOutline(c, 72);
+    let minX = Infinity;
+    let maxX = -Infinity;
+    let minZ = Infinity;
+    let maxZ = -Infinity;
+    for (const p of outline) {
+      if (p.x < minX) minX = p.x;
+      if (p.x > maxX) maxX = p.x;
+      if (p.z < minZ) minZ = p.z;
+      if (p.z > maxZ) maxZ = p.z;
+    }
+    const W = 100;
+    const H = 70;
+    const pad = 9;
+    const sc = Math.min((W - pad * 2) / (maxX - minX || 1), (H - pad * 2) / (maxZ - minZ || 1));
+    const ox = (W - (maxX - minX) * sc) / 2 - minX * sc;
+    const oy = (H - (maxZ - minZ) * sc) / 2 - minZ * sc;
+    const poly = outline.map((p) => `${(p.x * sc + ox).toFixed(1)},${(p.z * sc + oy).toFixed(1)}`).join(' ');
+    const dots = [1, 2, 3, 4, 5]
+      .map((i) => `<i class="diff-dot${i <= c.difficulty ? ' is-on' : ''}"></i>`)
+      .join('');
+
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'circuit-card';
+    btn.dataset.circuit = c.id;
+    btn.style.setProperty('--accent', c.accent || '#ffb347');
+    btn.innerHTML =
+      `<svg class="circuit-preview" viewBox="0 0 ${W} ${H}" aria-hidden="true"><polyline points="${poly}" vector-effect="non-scaling-stroke" stroke="currentColor" stroke-width="3" stroke-linejoin="round" stroke-linecap="round" fill="none"></polyline></svg>` +
+      `<span class="circuit-card-name">${c.name}</span>` +
+      `<span class="circuit-card-region">${c.region}</span>` +
+      `<span class="circuit-card-meta"><span class="circuit-len">${Math.round(rt.length)} M</span><span class="circuit-diff" aria-label="Difficulty ${c.difficulty} of 5">${dots}</span></span>` +
+      `<span class="circuit-card-best"></span>` +
+      `<span class="circuit-card-blurb">${c.blurb}</span>`;
+    btn.addEventListener('click', () => {
+      unlockAudio();
+      if (audio) audio.click();
+      selectCircuit(c.id);
+    });
+    ui.circuitGrid.appendChild(btn);
+  }
+  refreshCircuitCards();
+}
+
+function refreshCircuitCards() {
+  if (!ui.circuitGrid) return;
+  const spec = car ? car.spec : CAR_SPECS[0];
+  ui.circuitGrid.querySelectorAll('.circuit-card').forEach((el) => {
+    const id = el.dataset.circuit;
+    const active = id === circuitId;
+    el.classList.toggle('is-active', active);
+    el.setAttribute('aria-pressed', active ? 'true' : 'false');
+    const bestEl = el.querySelector('.circuit-card-best');
+    if (bestEl) {
+      const b = bestTimes[bestKey(spec.id, id)];
+      bestEl.textContent = Number.isFinite(b) ? `BEST ${formatTime(b)}` : '';
+    }
+  });
+}
+
+function openCircuitSelect() {
+  if (!ui.circuitSelect) return;
+  refreshCircuitCards();
+  show(ui.circuitSelect);
+  const active = ui.circuitGrid && ui.circuitGrid.querySelector('.circuit-card.is-active');
+  if (active && typeof active.scrollIntoView === 'function') active.scrollIntoView({ block: 'nearest' });
+}
+
+function closeCircuitSelect() {
+  if (ui.circuitSelect) hide(ui.circuitSelect);
+}
+
+function selectCircuit(id) {
+  if (!CIRCUITS.some((c) => c.id === id)) return;
+  if (id === circuitId) {
+    closeCircuitSelect();
+    return;
+  }
+  settings.circuit = id;
+  saveSettings();
+  closeCircuitSelect();
+  toast(`LOADING ${getCircuit(id).name}`, 'gold', 1.6);
+  // The island, road, scenery, goals and rival are built from the circuit at
+  // boot, so a reload is the clean way to switch without leaking GPU memory.
+  window.location.reload();
+}
+
+/* --------------------------------------------------------------------------
    Events
    -------------------------------------------------------------------------- */
 
@@ -2207,6 +2354,13 @@ function wireEvents() {
     ui.rotateHint.addEventListener('click', () => {
       rotateDismissed = true;
       updateRotateHint();
+    });
+  }
+  bindClick(ui.btnCircuit, openCircuitSelect);
+  bindClick(ui.btnCircuitClose, closeCircuitSelect);
+  if (ui.circuitSelect) {
+    ui.circuitSelect.addEventListener('click', (e) => {
+      if (e.target === ui.circuitSelect) closeCircuitSelect();
     });
   }
   bindClick(ui.btnHelp, () => show(ui.help));
@@ -2300,7 +2454,9 @@ function wireEvents() {
       return;
     }
     if (e.code === 'Escape') {
-      if (!ui.help.classList.contains('is-hidden')) {
+      if (ui.circuitSelect && !ui.circuitSelect.classList.contains('is-hidden')) {
+        closeCircuitSelect();
+      } else if (!ui.help.classList.contains('is-hidden')) {
         hide(ui.help);
       } else if (racing) {
         pauseGame();
@@ -2323,7 +2479,7 @@ function wireEvents() {
       return;
     }
     if (e.code === 'Enter') {
-      if (state === 'menu' && ui.help.classList.contains('is-hidden')) {
+      if (state === 'menu' && ui.help.classList.contains('is-hidden') && ui.circuitSelect && ui.circuitSelect.classList.contains('is-hidden')) {
         if (audio) audio.click();
         startRace('timeAttack');
       }
@@ -2398,6 +2554,10 @@ window.__apex = {
   get styleTotal() { return styleTotal; },
   get topSpeed() { return topSpeed; },
   get bestTimes() { return bestTimes; },
+  get circuit() { return circuit; },
+  get circuitId() { return circuitId; },
+  get circuitRuntime() { return circuitRuntime; },
+  get circuits() { return CIRCUITS; },
   get drift() { return drift; },
   get fx() { return fx; },
   get ui() { return ui; },
@@ -2420,6 +2580,10 @@ window.__apex = {
   resetCarToTrack,
   selectCar,
   selectPaint,
+  selectCircuit,
+  openCircuitSelect,
+  closeCircuitSelect,
+  refreshCircuitCards,
   setQuality,
   setDebugControls(c) { debugControls = c ? { ...c } : null; },
   setFrozen(v) { debugFrozen = !!v; },

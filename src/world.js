@@ -669,9 +669,15 @@ function buildMountains(scene) {
    Scenery builders
    ========================================================================== */
 
-function buildGrandstand(scene, world, RAPIER, fixed) {
+// The grandstand was designed for the original Sunset start line at world
+// (2, 150.2) heading +x. It is built in those old coordinates and then
+// wrapped in a group placed at the selected circuit's start pose, so the
+// stand always sits 23.5 m to the left (inside) of the start straight.
+const STAND_OLD_START = { x: 2, z: 150.2 };
+const STAND_OLD_CENTER = { x: 8, z: 126 };
+
+function buildGrandstand(scene, world, RAPIER, fixed, track) {
   const group = new THREE.Group();
-  group.name = 'grandstand';
   const cx = 8;
   const width = 46;
   group.position.set(cx, 0, 0);
@@ -785,10 +791,35 @@ function buildGrandstand(scene, world, RAPIER, fixed) {
     group.add(brace);
   }
 
-  scene.add(group);
+  // Start pose of the active circuit. Fall back to the old Sunset pose when
+  // no track is given (matches the untransformed coordinates).
+  const gate = track && typeof track.getGate === 'function' ? track.getGate(0) : { x: STAND_OLD_START.x, z: STAND_OLD_START.z, yaw: Math.PI / 2 };
+  const theta = gate.yaw - Math.PI / 2;
+  const cos = Math.cos(theta);
+  const sin = Math.sin(theta);
+  // newPos = S + R_y(theta) * (oldPos - oldStart)
+  const mapPoint = (x, z) => {
+    const vx = x - STAND_OLD_START.x;
+    const vz = z - STAND_OLD_START.z;
+    return { x: gate.x + vx * cos + vz * sin, z: gate.z - vx * sin + vz * cos };
+  };
+
+  const wrapper = new THREE.Group();
+  wrapper.name = 'grandstand';
+  wrapper.position.set(gate.x, 0, gate.z);
+  wrapper.rotation.y = theta;
+  // Inner group stays in Sunset coordinates; the wrapper moves and turns them.
+  group.position.set(cx - STAND_OLD_START.x, 0, -STAND_OLD_START.z);
+  wrapper.add(group);
+  scene.add(wrapper);
+
+  const colliderOld = { x: cx, z: (frontZ + backZ) / 2 - 0.2 };
+  const colliderCenter = mapPoint(colliderOld.x, colliderOld.z);
   // One solid collider covers the whole stand.
-  addFixedBox(world, RAPIER, fixed, cx, 3.4, (frontZ + backZ) / 2 - 0.2, width / 2 + 0.3, 3.4, (frontZ - backZ) / 2 + 0.8, 0);
-  return group;
+  addFixedBox(world, RAPIER, fixed, colliderCenter.x, 3.4, colliderCenter.z, width / 2 + 0.3, 3.4, (frontZ - backZ) / 2 + 0.8, theta);
+
+  const standCenter = mapPoint(STAND_OLD_CENTER.x, STAND_OLD_CENTER.z);
+  return { group: wrapper, center: standCenter, theta };
 }
 
 function buildSponsorBoards(scene, world, RAPIER, fixed, track) {
@@ -1923,8 +1954,8 @@ export function buildWorld(scene, physics, RAPIER, track, quality = 'high') {
 
   // Scenery
   const occupied = [];
-  buildGrandstand(scene, physics, RAPIER, fixed);
-  occupied.push({ x: 8, z: 126, r: 25 });
+  const grandstand = buildGrandstand(scene, physics, RAPIER, fixed, track);
+  occupied.push({ x: grandstand.center.x, z: grandstand.center.z, r: 25 });
   buildSponsorBoards(scene, physics, RAPIER, fixed, track);
   buildLightPoles(scene, physics, RAPIER, fixed, track);
   buildPalms(scene, physics, RAPIER, fixed, track, occupied);

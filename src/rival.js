@@ -332,8 +332,24 @@ export function simulateRivalLap({ length, spacing, curvatures, options = {}, pl
    Rival car visual
    -------------------------------------------------------------------------- */
 
+// RivalMotion indexes curvatures by start-relative lap metres (s = 0 at the
+// start line), but Track.curvatures starts at curve sample 0. Rotate the
+// array so index 0 is the start-line sample.
+function startRelativeCurvatures(track) {
+  const src = track.curvatures;
+  if (!src || !src.length) return src || new Float32Array(0);
+  const n = src.length;
+  let startIdx = Number.isFinite(track.startIndex)
+    ? Math.round(track.startIndex)
+    : Math.round(((track.startMeters || 0) / (track.length || 1)) * n);
+  startIdx = ((startIdx % n) + n) % n;
+  const out = new Float32Array(n);
+  for (let i = 0; i < n; i++) out[i] = src[(startIdx + i) % n];
+  return out;
+}
+
 export class RivalCar {
-  constructor(scene, track, { spec, paintHex = 0x8a8f9c, quality = 'high' } = {}) {
+  constructor(scene, track, { spec, paintHex = 0x8a8f9c, quality = 'high', options = {} } = {}) {
     if (!scene) throw new Error('RivalCar requires a scene');
     if (!track) throw new Error('RivalCar requires a track');
     this.scene = scene;
@@ -346,8 +362,8 @@ export class RivalCar {
     this.motion = new RivalMotion({
       length: this.length,
       spacing: track.spacing,
-      curvatures: track.curvatures,
-      options: RIVAL_DEFAULTS,
+      curvatures: startRelativeCurvatures(track),
+      options: { ...RIVAL_DEFAULTS, ...(options || {}) },
     });
 
     this.model = createCarModel(this.spec, paintHex);
@@ -407,7 +423,7 @@ export class RivalCar {
   }
 
   /** Place the rival at a distance along the track from the start line. */
-  reset(startMeters = RIVAL_DEFAULTS.startOffsetMeters) {
+  reset(startMeters = this.motion.options.startOffsetMeters) {
     this.motion.reset(startMeters);
     this._wheelSpin = 0;
     this._pitch = 0;

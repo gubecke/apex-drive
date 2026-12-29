@@ -1,13 +1,15 @@
 import * as THREE from 'three';
 import { clamp, lerp, mulberry32, makeCanvas } from './utils.js';
 import { createAsphaltNormalMap, createAsphaltRoughnessMap, createAsphaltAOMap } from './normalMaps.js';
+import { getCircuit, DEFAULT_CIRCUIT_ID } from './circuits.js';
 
 export const ROAD_HALF = 6.6;
 export const ROAD_WIDTH = ROAD_HALF * 2;
 export const KERB_WIDTH = 0.64;
 export const TRACK_LENGTH_EST = 995;
 
-// Control points of the Sunset Circuit (x, z), in metres. The loop is closed.
+// Control points of the original Sunset Circuit (x, z), in metres. Kept as an
+// export for reference; the active circuit comes from src/circuits.js.
 export const TRACK_POINTS = [
   [-92, 150],
   [-30, 150],
@@ -109,7 +111,7 @@ function createAsphaltTexture(anisotropy = 4) {
   return tex;
 }
 
-function drawNumberSign(number) {
+function drawNumberSign(number, circuitName = 'SUNSET CIRCUIT') {
   const c = makeCanvas(384, 168);
   const ctx = c.getContext('2d');
   const rr = (x, y, w, h, r) => {
@@ -137,7 +139,7 @@ function drawNumberSign(number) {
 
   ctx.fillStyle = '#ffb65e';
   ctx.font = '700 18px "Manrope Variable", Manrope, system-ui, sans-serif';
-  ctx.fillText('SUNSET CIRCUIT', 40, 98);
+  ctx.fillText(circuitName, 40, 98, 290);
 
   ctx.textAlign = 'right';
   ctx.fillStyle = '#fff8ef';
@@ -176,7 +178,7 @@ function createCurtainTexture() {
   return tex;
 }
 
-function drawBannerTexture() {
+function drawBannerTexture(circuitName = 'SUNSET CIRCUIT', region = 'COSTA SERA') {
   const w = 1400;
   const h = 160;
   const c = makeCanvas(w, h);
@@ -238,11 +240,12 @@ function drawBannerTexture() {
   ctx.fillStyle = grad;
   ctx.fillText(drive, x0 + wApex, 78);
 
-  ctx.font = '800 19px "Manrope Variable", Manrope, system-ui, sans-serif';
+  const spaced = (t) => t.toUpperCase().split('').join(' ');
+  const label = `${spaced(circuitName)}   ·   ${spaced(region)}`;
+  ctx.font = `800 ${label.length > 58 ? 14 : label.length > 46 ? 16 : 19}px "Manrope Variable", Manrope, system-ui, sans-serif`;
   ctx.fillStyle = 'rgba(255,244,232,0.62)';
   ctx.textAlign = 'center';
-  const label = 'S U N S E T   C I R C U I T   ·   C O S T A   S E R A';
-  ctx.fillText(label, 700, 138);
+  ctx.fillText(label, 700, 138, 1000);
   ctx.fillStyle = '#ffb266';
   ctx.fillRect(700 - 240, 120, 70, 2);
   ctx.fillRect(700 + 170, 120, 70, 2);
@@ -305,16 +308,19 @@ function createGridDecalTexture() {
 }
 
 export class Track {
-  constructor(scene, renderer) {
+  constructor(scene, renderer, circuit = null) {
     this.scene = scene;
     this.renderer = renderer;
+    this.circuit = circuit || getCircuit(DEFAULT_CIRCUIT_ID);
+    this.circuitName = this.circuit.name;
+    this.circuitRegion = this.circuit.region;
     this.group = new THREE.Group();
     this.group.name = 'track';
     scene.add(this.group);
 
     this.sampleCount = 720;
     this.curve = new THREE.CatmullRomCurve3(
-      TRACK_POINTS.map(([x, z]) => new THREE.Vector3(x, 0, z)),
+      this.circuit.points.map(([x, z]) => new THREE.Vector3(x, 0, z)),
       true,
       'centripetal'
     );
@@ -373,11 +379,13 @@ export class Track {
   }
 
   _findStart() {
+    const sx = this.circuit.start ? this.circuit.start[0] : 2;
+    const sz = this.circuit.start ? this.circuit.start[1] : 150.2;
     let best = 0;
     let bestD = Infinity;
     for (let i = 0; i < this.sampleCount; i++) {
       const p = this.points[i];
-      const d = (p.x - 2) ** 2 + (p.z - 150.2) ** 2;
+      const d = (p.x - sx) ** 2 + (p.z - sz) ** 2;
       if (d < bestD) {
         bestD = d;
         best = i;
@@ -698,7 +706,7 @@ export class Track {
     }
 
     // Banner on both sides
-    const bannerTex = drawBannerTexture();
+    const bannerTex = drawBannerTexture(this.circuitName, this.circuitRegion);
     const bannerGeo = new THREE.PlaneGeometry(px * 2 - 1.0, 1.55);
     const bannerMat = new THREE.MeshBasicMaterial({ map: bannerTex, toneMapped: false });
     const bannerBack = new THREE.Mesh(bannerGeo, bannerMat);
@@ -842,7 +850,7 @@ export class Track {
         side: THREE.DoubleSide,
         toneMapped: false,
       });
-      const signTex = drawNumberSign(i);
+      const signTex = drawNumberSign(i, this.circuitName);
       const signMat = new THREE.MeshBasicMaterial({
         map: signTex,
         transparent: true,

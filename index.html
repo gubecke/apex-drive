@@ -28,7 +28,7 @@
       <section id="loader" class="screen loader" aria-label="Loading">
         <div class="loader-grid" aria-hidden="true"></div>
         <div class="loader-content">
-          <p class="kicker">COSTA SERA · SUNSET CIRCUIT</p>
+          <p class="kicker" id="menu-kicker">COSTA SERA · SUNSET CIRCUIT</p>
           <div class="loader-logo" aria-label="Apex Drive">
             <span>APEX</span><strong>DRIVE</strong>
           </div>
@@ -49,7 +49,7 @@
             <svg class="brand-mark" viewBox="0 0 40 40" aria-hidden="true">
               <path d="M3 31 17 7h7l13 24h-8l-2.2-4.6H14.2L12 31H3Zm13.6-10.8h7.4l-3.7-7.5-3.7 7.5Z" fill="currentColor"/>
             </svg>
-            <div class="brand-text"><strong>APEX DRIVE</strong><span>SUNSET CIRCUIT</span></div>
+            <div class="brand-text"><strong>APEX DRIVE</strong><span id="brand-circuit">SUNSET CIRCUIT</span></div>
           </div>
           <div class="top-actions">
             <button id="btn-fullscreen-menu" class="icon-btn fs-btn" type="button" aria-label="Enter fullscreen" aria-pressed="false">
@@ -89,6 +89,14 @@
               <span class="btn-copy"><strong>DUEL RIVAL</strong><small>One lap. Beat the Bandit.</small></span>
             </button>
           </div>
+
+          <button id="btn-circuit" class="btn btn-ghost circuit-btn" type="button" aria-label="Choose circuit">
+            <span class="circuit-ico" aria-hidden="true">
+              <svg viewBox="0 0 24 24"><path d="M5.5 15.6c0-2.9 2.3-3.5 5-3.5 2.7 0 3.8-.5 3.8-2.1 0-1.5-1.4-2.1-4-2.1-2.6 0-3.9.6-4.8 1.9M18.5 8.4c0 2.9-2.3 3.5-5 3.5-2.7 0-3.8.5-3.8 2.1 0 1.5 1.4 2.1 4 2.1 2.6 0 3.9-.6 4.8-1.9" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"/></svg>
+            </span>
+            <span class="btn-copy"><small>CIRCUIT</small><strong id="circuit-current-name">SUNSET CIRCUIT</strong></span>
+            <svg class="btn-arrow" viewBox="0 0 24 24" aria-hidden="true"><path d="m9 5 7 7-7 7" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+          </button>
 
           <div class="best-row">
             <div class="best-item">
@@ -204,7 +212,7 @@
           <div class="hud-right">
             <div class="minimap glass" aria-label="Track map">
               <canvas id="minimap" width="420" height="280"></canvas>
-              <span class="minimap-label">SUNSET CIRCUIT</span>
+              <span class="minimap-label" id="minimap-label">SUNSET CIRCUIT</span>
             </div>
             <div class="hud-actions">
               <button id="btn-camera" class="icon-btn glass" type="button" aria-label="Change camera">
@@ -375,6 +383,23 @@
         </div>
       </section>
 
+      <!-- Circuit select overlay -->
+      <section id="circuit-select" class="overlay circuit-select is-hidden" aria-label="Choose circuit">
+        <div class="modal glass circuit-modal">
+          <div class="modal-head">
+            <div>
+              <p class="kicker">ONE ISLAND · 12 CIRCUITS</p>
+              <h2>CHOOSE YOUR CIRCUIT</h2>
+            </div>
+            <button id="btn-circuit-close" class="icon-btn" type="button" aria-label="Close circuit select">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/></svg>
+            </button>
+          </div>
+          <div id="circuit-grid" class="circuit-grid"></div>
+          <p class="circuit-hint">Pick a circuit to load it. Best times, ghosts and Free Roam goals are saved for each circuit.</p>
+        </div>
+      </section>
+
       <!-- Help overlay -->
       <section id="help" class="overlay is-hidden" aria-label="How to play">
         <div class="modal glass help-modal">
@@ -387,7 +412,7 @@
               <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/></svg>
             </button>
           </div>
-          <p class="help-lead">Race through all 10 gates on the Sunset Circuit and cross the finish gantry. The clock starts when the lights turn green. Free Roam removes the timer so you can learn the track and chase drift style points.</p>
+          <p class="help-lead" id="help-lead">Race through all 10 gates on the Sunset Circuit and cross the finish gantry. The clock starts when the lights turn green. Free Roam removes the timer so you can learn the track and chase drift style points.</p>
           <div class="help-grid">
             <div class="help-col">
               <h3>KEYBOARD</h3>

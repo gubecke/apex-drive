@@ -27,9 +27,15 @@ const MAX_SERIALIZED_CHARS = 300000;
 const RAD2DEG = 180 / Math.PI;
 const DEG2RAD = Math.PI / 180;
 
-/** localStorage key for the best ghost of one car. */
-export function ghostStorageKey(carId) {
-  return `${GHOST_STORAGE_PREFIX}${String(carId)}`;
+/**
+ * localStorage key for the best ghost of one car on one circuit.
+ * The default 'sunset' circuit keeps the legacy key so old saves still load;
+ * every other circuit gets its own key.
+ */
+export function ghostStorageKey(carId, circuitId = 'sunset') {
+  const circuitKey = circuitId === undefined || circuitId === null || circuitId === '' ? 'sunset' : String(circuitId);
+  if (circuitKey === 'sunset') return `${GHOST_STORAGE_PREFIX}${String(carId)}`;
+  return `${GHOST_STORAGE_PREFIX}${circuitKey}.${String(carId)}`;
 }
 
 function round(value, digits = 0) {
@@ -263,15 +269,23 @@ function defaultStorage() {
 }
 
 /**
- * Save a ghost as the best ghost for a car.
+ * Save a ghost as the best ghost for a car on a circuit.
+ * Old 3-argument style saveGhost(carId, ghost, storage) still works: an
+ * object in the circuitId slot is treated as the storage for 'sunset'.
  * @returns {boolean} true when stored.
  */
-export function saveGhost(carId, ghost, storage = defaultStorage()) {
-  if (!storage || typeof storage.setItem !== 'function') return false;
+export function saveGhost(carId, ghost, circuitId = 'sunset', storage = defaultStorage()) {
+  let circuit = circuitId;
+  let store = storage;
+  if (circuitId && typeof circuitId === 'object') {
+    store = circuitId;
+    circuit = 'sunset';
+  }
+  if (!store || typeof store.setItem !== 'function') return false;
   const str = serializeGhost(ghost);
   if (!str) return false;
   try {
-    storage.setItem(ghostStorageKey(carId), str);
+    store.setItem(ghostStorageKey(carId, circuit), str);
     return true;
   } catch (err) {
     return false;
@@ -279,13 +293,21 @@ export function saveGhost(carId, ghost, storage = defaultStorage()) {
 }
 
 /**
- * Load the best ghost for a car, or null when none exists / it is corrupt.
+ * Load the best ghost for a car on a circuit, or null when none exists / it is corrupt.
+ * Old 2-argument style loadGhost(carId, storage) still works: an object in the
+ * circuitId slot is treated as the storage for 'sunset'.
  * @returns {null | { v: number, time: number, splits: (number|null)[], samples: number[] }}
  */
-export function loadGhost(carId, storage = defaultStorage()) {
-  if (!storage || typeof storage.getItem !== 'function') return null;
+export function loadGhost(carId, circuitId = 'sunset', storage = defaultStorage()) {
+  let circuit = circuitId;
+  let store = storage;
+  if (circuitId && typeof circuitId === 'object') {
+    store = circuitId;
+    circuit = 'sunset';
+  }
+  if (!store || typeof store.getItem !== 'function') return null;
   try {
-    const raw = storage.getItem(ghostStorageKey(carId));
+    const raw = store.getItem(ghostStorageKey(carId, circuit));
     if (!raw) return null;
     return deserializeGhost(raw);
   } catch (err) {
