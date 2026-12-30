@@ -35,6 +35,7 @@ const STORAGE_SETTINGS = 'apexdrive.settings.v1';
 const STORAGE_BEST = 'apexdrive.best.v1';
 const STORAGE_GOALS = 'apexdrive.goals.v1';
 const STORAGE_CUPS = 'apexdrive.cups.v1';
+const STORAGE_CUP_PENDING = 'apexdrive.cupsession.v1';
 const STORAGE_TASKS = 'apexdrive.tasks.v1';
 const SECTORS_PREFIX = 'apexdrive.sectors.v1.';
 
@@ -176,6 +177,31 @@ const tasksStorageKey = (cid = circuitId) => `${STORAGE_TASKS}.${cid}`;
 const sectorsStorageKey = (carId, cid = circuitId) => `${SECTORS_PREFIX}${cid}.${carId}`;
 const saveSettings = () => saveJSON(STORAGE_SETTINGS, settings);
 const saveBest = () => saveJSON(STORAGE_BEST, bestTimes);
+
+// A cup round can run on a circuit other than the active one. The circuit is
+// built at boot, so the pending round is saved, the page reloads on the
+// round's circuit, and boot resumes the round.
+function savePendingCupRound(session) {
+  saveJSON(STORAGE_CUP_PENDING, { cupId: session.cupId, roundIndex: session.roundIndex });
+}
+
+function loadPendingCupRound() {
+  const raw = loadJSON(STORAGE_CUP_PENDING, null);
+  if (!raw || typeof raw.cupId !== 'string') return null;
+  const cup = CUPS.find((c) => c.id === raw.cupId);
+  const roundIndex = Math.floor(Number(raw.roundIndex));
+  if (!cup || !Number.isFinite(roundIndex)) return null;
+  return { cupId: cup.id, roundIndex: clamp(roundIndex, 0, cup.rounds.length - 1) };
+}
+
+function clearPendingCupRound() {
+  try {
+    localStorage.removeItem(STORAGE_CUP_PENDING);
+  } catch (err) {
+    // Storage unavailable: nothing to clear.
+  }
+}
+
 // Best times and ghosts are stored per circuit. The original Sunset Circuit
 // keeps the legacy keys so old saves keep working.
 const bestKey = (specId, cid = circuitId) => (cid === DEFAULT_CIRCUIT_ID ? specId : `${cid}:${specId}`);
@@ -659,6 +685,13 @@ async function boot() {
     await nextFrame();
     hide(ui.loader);
     registerServiceWorker();
+
+    // A cup round waiting for its circuit: start it now that the circuit is built.
+    const pendingCup = loadPendingCupRound();
+    if (pendingCup) {
+      clearPendingCupRound();
+      startCupRound(pendingCup.cupId, pendingCup.roundIndex);
+    }
 
     lastFrame = performance.now();
     requestAnimationFrame(frame);
@@ -2072,6 +2105,26 @@ function finishRace() {
   endRaceCleanup();
 }
 
+/** Player crosses the finish line in a grid race: next lap, or finish on the last lap. */
+function completeGridLap() {
+  if (lapIndex + 1 >= lapsTotal) {
+    finishGridRace(true);
+    return;
+  }
+  const lapTime = raceTime - lapStartTime;
+  lapIndex += 1;
+  lapStartTime = raceTime;
+  lapSplits = new Array(GATE_COUNT).fill(null);
+  nextGate = 1;
+  if (audio) {
+    audio.checkpoint(0.8);
+    audio.gateWhoosh(true);
+  }
+  haptic(30);
+  toast(`LAP ${lapIndex + 1} / ${lapsTotal} · ${formatTime(lapTime)}`, 'gold', 1.8);
+  updateHudStatic();
+}
+
 /** Duel and cup races: the player against one to three kinematic rivals. */
 function finishGridRace(playerFinished) {
   if (state !== 'playing' || (mode !== 'duel' && mode !== 'cup')) return;
@@ -2386,7 +2439,7 @@ function updateRaceStep(dt, near, postVel) {
     if (d2 < 11.5 * 11.5) {
       if (nextGate === 0) {
         if (mode === 'timeAttack') completeLap();
-        else finishGridRace(true);
+        else completeGridLap();
         return;
       }
       const passed = nextGate;
@@ -3499,6 +3552,18 @@ function startCupRound(cupId, roundIndex) {
   const cupIndex = getCupIndex(info.cup.id);
   if (!isCupUnlocked(cupSave, cupIndex)) {
     toast(`FINISH THE ${CUPS[Math.max(0, cupIndex - 1)].name} FIRST`, '', 1.6);
+    return;
+  }
+  const roundCircuit = getCircuit(info.round.circuit);
+  if (roundCircuit.id !== circuitId) {
+    // Each round runs on its own circuit. Save the round, load its circuit,
+    // then boot resumes the round on the new circuit.
+    savePendingCupRound({ cupId: info.cup.id, roundIndex: info.roundIndex });
+    settings.circuit = roundCircuit.id;
+    saveSettings();
+    closeCupSelect();
+    toast(`LOADING ${roundCircuit.name}`, 'gold', 1.6);
+    window.location.reload();
     return;
   }
   cupSession = { cupId: info.cup.id, roundIndex: info.roundIndex };
