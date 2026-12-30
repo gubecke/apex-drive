@@ -158,7 +158,12 @@ export class PlanarReflection {
       }
 
       if (renderer.xr) renderer.xr.enabled = false;
-      if (renderer.shadowMap) renderer.shadowMap.autoUpdate = false;
+      if (renderer.shadowMap) {
+        renderer.shadowMap.autoUpdate = false;
+        // Do not consume a pending shadow update inside the mirror pass: the
+        // main pass right after refreshes the shadow map once for both views.
+        renderer.shadowMap.needsUpdate = false;
+      }
 
       renderer.setRenderTarget(this.target);
       if (renderer.state && renderer.state.buffers && renderer.state.buffers.depth) {

@@ -177,15 +177,20 @@ export function generateHDRISkyTexture(width = HDRI_WIDTH, height = HDRI_HEIGHT,
 
 // Build (or reuse) the HDRI texture and its PMREM environment map. Cached per
 // renderer so `createEnvironmentTexture(renderer)` and `buildWorld(...)` share
-// one copy.
-export function createHDRISky(renderer, sunDir = DEFAULT_SUN_DIR) {
-  if (cachedHDRI && cachedHDRI.renderer === renderer) return cachedHDRI;
+// one copy. With `lowRes` (phones and the LOW preset) the sky is generated at
+// half size: 4x less CPU work at startup, 4x less GPU memory and bandwidth.
+export function createHDRISky(renderer, sunDir = DEFAULT_SUN_DIR, { lowRes = false } = {}) {
+  if (cachedHDRI && cachedHDRI.renderer === renderer && cachedHDRI.lowRes === !!lowRes) return cachedHDRI;
   disposeHDRISky();
-  // Full-resolution map for the visible background.
-  const texture = generateHDRISkyTexture(HDRI_WIDTH, HDRI_HEIGHT, sunDir);
-  // A smaller copy (1024 x 512) feeds the PMREM, which gives a 256 px cube
-  // map: enough for glossy car paint, and much cheaper on the GPU.
-  const envSource = generateHDRISkyTexture(HDRI_WIDTH / 2, HDRI_HEIGHT / 2, sunDir);
+  const bgW = lowRes ? HDRI_WIDTH / 2 : HDRI_WIDTH;
+  const bgH = lowRes ? HDRI_HEIGHT / 2 : HDRI_HEIGHT;
+  const envW = lowRes ? HDRI_WIDTH / 4 : HDRI_WIDTH / 2;
+  const envH = lowRes ? HDRI_HEIGHT / 4 : HDRI_HEIGHT / 2;
+  // Background map for the visible sky.
+  const texture = generateHDRISkyTexture(bgW, bgH, sunDir);
+  // A smaller copy feeds the PMREM, which gives a 256 px cube map: enough for
+  // glossy car paint, and much cheaper on the GPU.
+  const envSource = generateHDRISkyTexture(envW, envH, sunDir);
   const pmrem = new THREE.PMREMGenerator(renderer);
   let envMap;
   try {
@@ -194,7 +199,7 @@ export function createHDRISky(renderer, sunDir = DEFAULT_SUN_DIR) {
     pmrem.dispose();
     envSource.dispose();
   }
-  cachedHDRI = { renderer, texture, envMap, sunDir: sunDir.clone() };
+  cachedHDRI = { renderer, texture, envMap, sunDir: sunDir.clone(), lowRes: !!lowRes };
   return cachedHDRI;
 }
 

@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
+import { mergeStatic } from './mergeUtil.js';
 
 /* ==========================================================================
    Geometry helpers
@@ -291,6 +292,9 @@ function buildWheel(radius, width, side, styleCfg, shared) {
       child.castShadow = child !== disc && child !== innerBarrel && child !== discHat;
     }
   });
+  // Every wheel is built from ~30 small parts: merge them per material so the
+  // spinning wheel costs a handful of draw calls instead of thirty.
+  mergeStatic(g, { name: 'wheel' });
 
   // Brake caliper (kept outside the spinning group)
   const caliper = RBox(0.06, R * 0.42, R * 0.25, 0.03, shared.caliper, side * (w * 0.12), R * 0.38, 0.02, 1);
@@ -372,8 +376,10 @@ export function createCarModel(spec, paintHex) {
     toneMapped: false,
   });
 
+  // Tread grooves share the tyre material so both merge into one mesh per wheel.
+  const tireMat = new THREE.MeshStandardMaterial({ color: 0x0b0c0f, roughness: 0.94, metalness: 0.0 });
   const shared = {
-    tire: new THREE.MeshStandardMaterial({ color: 0x0e0f12, roughness: 0.93, metalness: 0.0 }),
+    tire: tireMat,
     rim: new THREE.MeshStandardMaterial({
       color: spec.wheelStyle.rim,
       roughness: 0.24,
@@ -388,7 +394,7 @@ export function createCarModel(spec, paintHex) {
     }),
     brakeDisc: new THREE.MeshStandardMaterial({ color: 0x7d838b, roughness: 0.42, metalness: 0.85, envMapIntensity: 0.8 }),
     caliper: new THREE.MeshStandardMaterial({ color: spec.wheelStyle.caliper, roughness: 0.4, metalness: 0.35 }),
-    tireGroove: new THREE.MeshStandardMaterial({ color: 0x07080a, roughness: 0.96, metalness: 0.0 }),
+    tireGroove: tireMat,
     chrome,
     dark: trim,
   };
@@ -406,6 +412,7 @@ export function createCarModel(spec, paintHex) {
     const radius = isFront ? spec.wheelRadius : (spec.wheelRadiusRear || spec.wheelRadius);
     const { spin, caliper } = buildWheel(radius, width, side, spec.wheelStyle, shared);
     const pivot = new THREE.Group();
+    pivot.userData.isWheelPivot = true;
     pivot.add(spin);
     pivot.add(caliper);
     group.add(pivot);
@@ -418,6 +425,13 @@ export function createCarModel(spec, paintHex) {
   else if (spec.kind === 'bandit') buildBandit(group, mats);
   else if (spec.kind === 'vipera') buildVipera(group, mats);
   else buildCalla(group, mats);
+
+  // Merge the static body parts per material (about 150 parts become ~15
+  // meshes). Wheel pivots stay separate because they steer and spin.
+  mergeStatic(group, {
+    skip: (obj) => !!(obj.userData && obj.userData.isWheelPivot) || obj.isSprite || obj.isLight,
+    name: 'body',
+  });
 
   group.traverse((obj) => {
     if (obj.isMesh) {

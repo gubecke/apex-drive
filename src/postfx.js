@@ -575,6 +575,8 @@ export function createPostFX(renderer, scene, camera, options = {}) {
   const sunDir = (options.sunDir || SUN_DIR).clone().normalize();
   const T = { ...POSTFX_TUNING, ...(options.tuning || {}) };
   let quality = null;
+  // Phones get 2x MSAA instead of 4x on HIGH: much cheaper, still smooth.
+  const highSamples = options.mobile ? Math.min(2, MSAA_HIGH) : MSAA_HIGH;
 
   // --- Scene target: HalfFloat HDR colour + depth texture, optional MSAA.
   const dbs = renderer.getDrawingBufferSize(new THREE.Vector2());
@@ -587,7 +589,7 @@ export function createPostFX(renderer, scene, camera, options = {}) {
     magFilter: THREE.LinearFilter,
     depthBuffer: true,
     stencilBuffer: false,
-    samples: MSAA_HIGH,
+    samples: (options.quality || 'high') === 'high' ? highSamples : 0,
   });
   sceneRT.texture.name = 'PostFX.scene';
   sceneRT.texture.generateMipmaps = false;
@@ -699,12 +701,17 @@ export function createPostFX(renderer, scene, camera, options = {}) {
     const q = next === 'low' ? 'low' : 'high';
     const high = q === 'high';
     quality = q;
-    // AO and motion blur are the two most expensive effects: high quality only.
+    // HIGH runs the full chain. LOW skips the expensive effects (depth copy,
+    // SSAO, bloom, sun shafts, motion blur) and keeps the colour grade and
+    // FXAA, which are single cheap full-screen passes.
+    depthPass.enabled = high;
     aoPass.enabled = high;
+    bloomPass.enabled = high;
+    godRays.enabled = high;
     motionBlur.enabled = high;
     bloomPass.strength = high ? T.bloomStrength : T.bloomStrength * 0.75;
 
-    const wantSamples = high ? MSAA_HIGH : 0;
+    const wantSamples = high ? highSamples : 0;
     let samplesChanged = false;
     for (const rt of [composer.renderTarget1, composer.renderTarget2]) {
       if (rt.samples !== wantSamples) {

@@ -19,7 +19,7 @@ import { RaceAudio } from './audio.js';
 import { MusicEngine } from './music.js';
 import { GhostRecorder, GhostView, ghostPoseAt, ghostSplitDelta, formatGhostDelta, saveGhost, loadGhost } from './ghost.js';
 import { GamepadInput } from './gamepad.js';
-import { AutoPerfMonitor } from './autoperf.js';
+import { AutoPerfMonitor, AdaptiveResolution } from './autoperf.js';
 import { IslandGoals } from './goals.js';
 import { RivalCar, createLapTracker } from './rival.js';
 import { ProgressStore, PREMIUM_PAINTS, UPGRADES, applyUpgrades } from './progression.js';
@@ -79,6 +79,13 @@ const isTouchDevice =
   (typeof window !== 'undefined' && 'ontouchstart' in window) ||
   (typeof navigator !== 'undefined' && navigator.maxTouchPoints > 0) ||
   (typeof window !== 'undefined' && window.matchMedia && window.matchMedia('(pointer: coarse)').matches);
+// Handheld = a phone or tablet (coarse pointer or a mobile user agent). These
+// devices get the lighter graphics settings: lower DPR caps, fewer shadow and
+// reflection updates, dynamic resolution and the LOW preset by default.
+const isHandheld =
+  isTouchDevice &&
+  ((typeof window !== 'undefined' && window.matchMedia && window.matchMedia('(pointer: coarse)').matches) ||
+    /Android|iPhone|iPad|iPod|Mobile/i.test((typeof navigator !== 'undefined' && navigator.userAgent) || ''));
 
 const CAMS = [
   { name: 'CHASE', dist: 7.4, height: 2.95, lookAhead: 4.4, lookH: 1.05, fov: 56, fovAdd: 11, lambda: 5.8 },
@@ -118,7 +125,7 @@ const defaultSettings = {
   shake: true,
   touch: isTouchDevice,
   autoGas: isTouchDevice,
-  quality: isTouchDevice && (navigator.hardwareConcurrency || 8) <= 4 ? 'low' : 'high',
+  quality: isHandheld ? 'low' : 'high',
   car: 0,
   paints: {},
   camera: 0,
@@ -196,6 +203,10 @@ let progress = null;
 let padInput = null;
 let padFrame = null;
 let perfMonitor = null;
+let adaptive = null;
+let renderScale = 1;
+let minimapTimer = 0;
+let shadowTick = 0;
 let autoPerfDone = false;
 let goals = null;
 let tasks = null;
@@ -508,7 +519,10 @@ async function boot() {
     const canvas = $('game-canvas');
     renderer = new THREE.WebGLRenderer({
       canvas,
-      antialias: true,
+      // No MSAA on the canvas: all drawing goes through the post-processing
+      // pipeline, which does its own anti-aliasing (MSAA on the scene target
+      // or the FXAA pass). A multisampled canvas would only waste memory.
+      antialias: false,
       alpha: false,
       powerPreference: 'high-performance',
     });
@@ -525,7 +539,7 @@ async function boot() {
     camera = new THREE.PerspectiveCamera(56, window.innerWidth / window.innerHeight, 0.12, 3600);
     camera.position.set(10, 3, 160);
 
-    scene.environment = createEnvironmentTexture(renderer);
+    scene.environment = createEnvironmentTexture(renderer, { lowRes: isHandheld || settings.quality === 'low' });
     scene.environmentIntensity = 0.85;
 
     physics = new RAPIER.World({ x: 0, y: -9.81, z: 0 });
@@ -558,6 +572,7 @@ async function boot() {
     progress = new ProgressStore();
     padInput = new GamepadInput();
     perfMonitor = new AutoPerfMonitor();
+    adaptive = new AdaptiveResolution();
 
     try {
       goals = new IslandGoals(scene, track, { quality: settings.quality, layout: goalLayoutFor(circuitId) });
@@ -617,11 +632,27 @@ async function boot() {
     applyQuality(true);
     applyTouchMode();
 
-    postfx = createPostFX(renderer, scene, camera, { quality: settings.quality });
+    postfx = createPostFX(renderer, scene, camera, { quality: settings.quality, mobile: isHandheld });
     postfx.setSize(window.innerWidth, window.innerHeight);
 
     setLoader(94, 'CHECKING THE STARTING GRID');
     await nextFrame();
+
+    // Compile every material now (rivals, traffic, free roam props) so the
+    // first seconds of a race never stall on shader compilation. Bounded by a
+    // short timeout so a slow driver can never block the start.
+    try {
+      if (typeof renderer.compileAsync === 'function') {
+        await Promise.race([
+          renderer.compileAsync(scene, camera),
+          new Promise((resolve) => setTimeout(resolve, 5000)),
+        ]);
+      } else if (typeof renderer.compile === 'function') {
+        renderer.compile(scene, camera);
+      }
+    } catch (err) {
+      /* Pre-compilation is optional. */
+    }
 
     enterMenu();
     setLoader(100, 'READY');
@@ -1176,22 +1207,87 @@ function updateRotateHint() {
 
 function pixelRatio() {
   const dpr = window.devicePixelRatio || 1;
-  return Math.min(dpr, settings.quality === 'high' ? 2 : 1);
+  // Desktop HIGH keeps the native pixel ratio up to 2x. Handhelds are capped
+  // at 1.5x, LOW at 1x, and the adaptive render scale multiplies the result.
+  const cap = settings.quality === 'high' ? (isHandheld ? 1.5 : 2) : 1;
+  return Math.min(dpr, cap) * renderScale;
 }
 
-function applyQuality(resize = true) {
+function resizeRenderTargets() {
   if (!renderer) return;
   renderer.setPixelRatio(pixelRatio());
-  if (resize) {
-    renderer.setSize(window.innerWidth, window.innerHeight, false);
+  renderer.setSize(window.innerWidth, window.innerHeight, false);
+  if (fx) fx.setViewport(renderer.domElement.height);
+  if (env && env.ambient) env.ambient.setViewport(renderer.domElement.height);
+  if (postfx) postfx.setSize(window.innerWidth, window.innerHeight);
+}
+
+// Dynamic resolution step (called by the adaptive monitor).
+function applyRenderScale(scale) {
+  if (!renderer) return;
+  const next = clamp(Number(scale) || 1, 0.5, 1);
+  if (Math.abs(next - renderScale) < 0.001) return;
+  renderScale = next;
+  resizeRenderTargets();
+}
+
+// HIGH renders soft VSM shadows at 2048 (1024 on handhelds). LOW uses the
+// cheaper PCF filter at 1024, which saves the VSM blur passes every frame.
+function applyShadowSettings() {
+  if (!renderer) return;
+  const high = settings.quality === 'high';
+  const type = high ? THREE.VSMShadowMap : THREE.PCFShadowMap;
+  if (renderer.shadowMap.type !== type) {
+    renderer.shadowMap.type = type;
+    renderer.shadowMap.needsUpdate = true;
+    // The shadow filter is baked into the shaders: ask for a recompile.
+    if (scene) {
+      scene.traverse((obj) => {
+        const mat = obj.material;
+        if (!mat) return;
+        if (Array.isArray(mat)) {
+          for (const m of mat) if (m) m.needsUpdate = true;
+        } else {
+          mat.needsUpdate = true;
+        }
+      });
+    }
   }
   if (env && env.sunLight) {
-    const size = settings.quality === 'high' ? 2048 : 1024;
+    const size = high ? (isHandheld ? 1024 : 2048) : 1024;
     env.sunLight.shadow.mapSize.set(size, size);
     if (env.sunLight.shadow.map) {
       env.sunLight.shadow.map.dispose();
       env.sunLight.shadow.map = null;
     }
+  }
+  renderer.shadowMap.needsUpdate = true;
+  shadowTick = 0;
+}
+
+// On handhelds the sun shadow map is refreshed every other frame: one frame
+// of lag is invisible in play and it halves the cost of the shadow pass.
+function prepareShadows() {
+  if (!renderer || !renderer.shadowMap || !renderer.shadowMap.enabled) return;
+  if (isHandheld) {
+    shadowTick = (shadowTick + 1) % 2;
+    renderer.shadowMap.autoUpdate = false;
+    renderer.shadowMap.needsUpdate = shadowTick === 0;
+  } else {
+    renderer.shadowMap.autoUpdate = true;
+  }
+}
+
+function applyQuality(resize = true) {
+  if (!renderer) return;
+  // A new preset starts again at full resolution; the adaptive monitor may
+  // step it down again if the device is still too slow.
+  renderScale = 1;
+  if (adaptive) adaptive.resetAll();
+  applyShadowSettings();
+  renderer.setPixelRatio(pixelRatio());
+  if (resize) {
+    renderer.setSize(window.innerWidth, window.innerHeight, false);
   }
   if (car) car.setQuality(settings.quality);
   if (rival) rival.setQuality(settings.quality);
@@ -1200,7 +1296,7 @@ function applyQuality(resize = true) {
   if (traffic) traffic.setQuality(settings.quality);
   if (tasks) tasks.setQuality(settings.quality);
   if (fx) fx.setViewport(renderer.domElement.height);
-  if (env && env.setQuality) env.setQuality(settings.quality);
+  if (env && env.setQuality) env.setQuality(settings.quality, { handheld: isHandheld });
   if (env && env.ambient) {
     env.ambient.setViewport(renderer.domElement.height);
     env.ambient.setQuality(settings.quality);
@@ -2654,8 +2750,9 @@ function frame(now) {
   if (state === 'playing' && mode === 'free') updateFreeStep(dt);
 
   // Auto quality: drop to low graphics once if the high preset runs too slowly.
+  const racingNow = state === 'playing' && !document.hidden;
   if (perfMonitor && !autoPerfDone) {
-    const verdict = perfMonitor.sample(dt, state === 'playing' && !document.hidden && settings.quality === 'high');
+    const verdict = perfMonitor.sample(dt, racingNow && settings.quality === 'high');
     if (verdict === 'downgrade') {
       autoPerfDone = true;
       setQuality('low');
@@ -2663,11 +2760,28 @@ function frame(now) {
     }
   }
 
-  if (state === 'countdown' || state === 'playing' || state === 'finished') {
-    updateHUD(dt);
-    drawMinimap();
+  // Dynamic resolution: on phones and on LOW, step the render scale down when
+  // the frame time stays too high, so the game keeps a playable frame rate.
+  if (adaptive && (settings.quality === 'low' || isHandheld)) {
+    const verdict = adaptive.sample(dt, racingNow);
+    if (verdict === 'downscale') applyRenderScale(adaptive.scale);
   }
 
+  if (state === 'countdown' || state === 'playing' || state === 'finished') {
+    updateHUD(dt);
+    // The minimap does not need 60 Hz: redraw it at ~24 Hz on handhelds.
+    if (isHandheld) {
+      minimapTimer -= dt;
+      if (minimapTimer <= 0) {
+        minimapTimer = 1 / 24;
+        drawMinimap();
+      }
+    } else {
+      drawMinimap();
+    }
+  }
+
+  prepareShadows();
   // WorldFX hook: render the planar water reflection before the main pass.
   if (env && env.updateReflection) env.updateReflection(renderer, camera);
 
@@ -3731,6 +3845,9 @@ window.__apex = {
   get ghostView() { return ghostView; },
   get padFrame() { return padFrame; },
   get perfMonitor() { return perfMonitor; },
+  get adaptive() { return adaptive; },
+  get renderScale() { return renderScale; },
+  get isHandheld() { return isHandheld; },
   get audio() { return audio; },
   get cupSave() { return cupSave; },
   get cupSession() { return cupSession; },
@@ -3769,6 +3886,7 @@ window.__apex = {
   applyAudioSettings,
   equip: createSelectedCar,
   setQuality,
+  applyRenderScale,
   setDebugControls(c) { debugControls = c ? { ...c } : null; },
   setFrozen(v) { debugFrozen = !!v; },
   setDebugCamera(pos, target, fov = 40) {

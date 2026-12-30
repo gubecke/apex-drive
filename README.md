@@ -25,13 +25,13 @@ It runs on PC and mobile.
 - **Normal, roughness and ambient occlusion maps:** seamless maps are generated at startup from tileable noise. Normal maps add surface bumps to the asphalt, grass and sand, boulders and two scrolling layers of ocean wavelets. Roughness maps vary how polished or matte each surface looks, and AO maps darken crevices.
 - **HDRI sky:** a procedural high dynamic range equirectangular sky (gradient, HDR sun, noise clouds, stars) is used as the visible sky, as image-based lighting and for car paint reflections.
 - **Planar reflection:** the ocean reflects the real scene (mountains, lighthouse, boats, sky) through a mirrored camera rendered into a texture, on the high quality preset.
-- **Soft shadows:** VSM shadow maps with a wide blur give soft penumbras around the car and scenery.
-- **Post-processing:** screen-space ambient occlusion, subtle bloom, volumetric sun shafts, camera motion blur, a teal-orange colour grade with vignette and film grain, and FXAA. Ambient occlusion and motion blur switch off on the low quality preset.
+- **Soft shadows:** VSM shadow maps with a wide blur give soft penumbras around the car and scenery on HIGH; LOW uses the cheaper PCF filter.
+- **Post-processing:** screen-space ambient occlusion, subtle bloom, volumetric sun shafts, camera motion blur, a teal-orange colour grade with vignette and film grain, and FXAA on HIGH. LOW keeps the colour grade and FXAA and skips the other passes.
 - **Subsurface scattering:** a shader patch lets warm low sunlight wrap around and shine through thin surfaces: palm fronds, bushes, cypress trees and hot-air balloon fabric.
 - **Atmospheric particles:** sunlit dust motes, drifting glowing embers and soft sea mist around the island.
 - **PC and mobile:** keyboard, gamepad or touch controls; a fullscreen button in the menu and HUD with the F key; on-screen pedals and steering, including an analog slide steering pad and optional auto gas; remappable keyboard controls (throttle, brake, steering, handbrake, camera, reset, pause) from the pause menu; Small, Normal or Large HUD size; responsive layout in landscape and portrait; a rotate hint in portrait play; screen wake lock during races; and light vibration on gates, coins and impacts.
 - **Installable and offline (PWA):** a web app manifest, app icon and a service worker let the game install to the home screen. After the first visit, the page loads and plays without a network connection; updates arrive on the next online visit.
-- **Smart graphics:** HIGH and LOW presets. If the HIGH preset runs too slowly, the game drops to LOW automatically and says so. Low quality turns off ambient occlusion, motion blur and planar reflections.
+- **Smart graphics and phone performance:** HIGH and LOW presets; phones and tablets start on LOW and can still pick HIGH. HIGH runs the full post-processing chain, VSM shadows at 2048 (1024 on phones), the 2048 px HDRI sky and the planar ocean reflection. LOW skips ambient occlusion, bloom, sun shafts, motion blur and planar reflections, uses PCF shadows at 1024, a 1024 px sky and fewer particles. If HIGH runs too slowly, the game drops to LOW automatically and says so. On phones the pixel ratio is capped (1.5x on HIGH, 1x on LOW), shadows and the water reflection refresh every other frame, the minimap redraws at 24 Hz, and the render resolution steps down (100% → 85% → 72% → 60%) when the frame rate stays low. Small static parts of cars, gates, the grandstand, the village and the mountains are merged per material to cut draw calls, and all materials are compiled during the loading screen to avoid shader hitches when a race starts.
 - **Saved progress:** best lap times, best ghost per car, sector bests, cup standings, free roam goals, deliveries and photos, style bank, upgrades, unlocked paints, achievements, key bindings and settings are kept in the browser. Best times, ghosts and Free Roam goals are saved per circuit; the Sunset Circuit keeps the old save keys, so existing saves still work. A two-step RESET ALL DATA button in the pause menu erases every saved value.
 
 The site is published with GitHub Pages. Each push to `main` rebuilds the game with the workflow in `.github/workflows/deploy.yml`.
@@ -79,6 +79,7 @@ src/main.js       game loop, state machine, race logic, input, camera, HUD
 src/vehicle.js    vehicle physics on top of Rapier raycast vehicle controller
 src/car.js        car entity: body, lights, visual sync
 src/carModel.js   procedural 3D car models
+src/mergeUtil.js  merges small static meshes per material to cut draw calls
 src/carSpecs.js   car specifications and medal targets
 src/track.js      track path, gates, kerbs, start gantry
 src/circuits.js   12 circuit layouts, track runtime, medal targets, rival pace and goal layouts
@@ -93,7 +94,7 @@ src/subsurface.js fake subsurface scattering / translucency for foliage and fabr
 src/ambientParticles.js  dust motes, embers and sea mist particles
 src/ghost.js      Time Attack ghost recorder, playback, ghost car mesh and split deltas
 src/gamepad.js    gamepad polling, analog input mapping and rumble
-src/autoperf.js   automatic frame-time monitor for the low quality fallback
+src/autoperf.js   automatic frame-time monitor for the low quality fallback and dynamic resolution
 src/goals.js      Free Roam drift zones, speed traps and Sun Coins
 src/tasks.js      Free Roam delivery runs and photo spots
 src/traffic.js    Free Roam civilian traffic

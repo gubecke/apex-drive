@@ -103,3 +103,113 @@ export class AutoPerfMonitor {
     return 'downgrade';
   }
 }
+
+// Dynamic resolution for phones and the LOW preset.
+//
+// Feed it the frame time while driving. When the average stays slower than
+// slowMs, sample() returns 'downscale' and the game lowers its render scale by
+// one step (1 -> 0.85 -> 0.72 -> 0.6), which cuts the pixel count (and so the
+// GPU load) without touching the game logic. It only ever steps down, so the
+// picture never pulses between two sizes.
+
+export const ADAPTIVE_DEFAULTS = {
+  steps: [1, 0.85, 0.72, 0.6],
+  warmupSec: 2.5, // ignore the first seconds of gameplay (shader warm-up, countdown)
+  windowSec: 1.8, // rolling average window
+  slowMs: 28, // slower than ~36 fps steps the resolution down
+  minSamples: 24,
+  cooldownSec: 5, // wait before judging the new, lower resolution
+};
+
+export class AdaptiveResolution {
+  constructor(options = {}) {
+    this.options = { ...ADAPTIVE_DEFAULTS, ...(options || {}) };
+    this.steps = this.options.steps.slice();
+    this.index = 0;
+    this._samples = [];
+    this._sum = 0;
+    this._elapsed = 0;
+    this._cooldown = 0;
+  }
+
+  /** Current render scale (1 = full resolution). */
+  get scale() {
+    return this.steps[Math.min(this.index, this.steps.length - 1)];
+  }
+
+  get maxed() {
+    return this.index >= this.steps.length - 1;
+  }
+
+  get averageMs() {
+    if (!this._samples.length) return 0;
+    return (this._sum / this._samples.length) * 1000;
+  }
+
+  get fps() {
+    const ms = this.averageMs;
+    return ms > 0 ? 1000 / ms : 0;
+  }
+
+  get samples() {
+    return this._samples.length;
+  }
+
+  /** Forget the rolling window but keep the current step. */
+  reset() {
+    this._samples.length = 0;
+    this._sum = 0;
+    this._cooldown = 0;
+  }
+
+  /** Back to full resolution and fresh timing (quality preset changed). */
+  resetAll() {
+    this.index = 0;
+    this._elapsed = 0;
+    this.reset();
+  }
+
+  /**
+   * Record one rendered frame.
+   * @param {number} dtSeconds Frame time in seconds.
+   * @param {boolean} active Only frames during active gameplay count.
+   * @returns {'downscale'|null}
+   */
+  sample(dtSeconds, active = true) {
+    const dt = Number(dtSeconds);
+    if (!Number.isFinite(dt) || dt <= 0 || dt > STALL_DT_SEC) return null;
+    if (!active) {
+      this._samples.length = 0;
+      this._sum = 0;
+      return null;
+    }
+    if (this.maxed) {
+      this._samples.length = 0;
+      this._sum = 0;
+      return null;
+    }
+    if (this._cooldown > 0) {
+      this._cooldown -= dt;
+      if (this._cooldown <= 0) this._cooldown = 0;
+      return null;
+    }
+    this._elapsed += dt;
+    if (this._elapsed < this.options.warmupSec) return null;
+
+    this._samples.push(dt);
+    this._sum += dt;
+    while (this._samples.length > 1 && this._sum > this.options.windowSec) {
+      this._sum -= this._samples.shift();
+      if (this._sum < 0) this._sum = 0;
+    }
+    if (this._samples.length < this.options.minSamples) return null;
+    if (this.averageMs <= this.options.slowMs) return null;
+
+    // Too slow at this size: step the render scale down once.
+    this.index += 1;
+    this._samples.length = 0;
+    this._sum = 0;
+    this._cooldown = this.options.cooldownSec;
+    return 'downscale';
+  }
+}

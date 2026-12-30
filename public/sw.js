@@ -6,7 +6,7 @@
 // - Hashed build files (JS, CSS, fonts) never change, so they are served from
 //   the cache first and saved on first use.
 
-const CACHE_NAME = 'apex-drive-v1';
+const CACHE_NAME = 'apex-drive-v2';
 const CORE = ['./', './index.html', './manifest.webmanifest', './icon.svg'];
 
 self.addEventListener('install', (event) => {

@@ -13,6 +13,7 @@ import {
 } from './normalMaps.js';
 import { createHDRISky, getCachedHDRISky } from './hdriSky.js';
 import { PlanarReflection } from './waterReflection.js';
+import { mergeStatic } from './mergeUtil.js';
 import { COLLISION_GROUPS } from './groups.js';
 import { AmbientParticles } from './ambientParticles.js';
 import { applySubsurface } from './subsurface.js';
@@ -256,10 +257,10 @@ function makeSkyMaterial(clouds = true) {
   });
 }
 
-export function createEnvironmentTexture(renderer) {
+export function createEnvironmentTexture(renderer, options = {}) {
   // Preferred path: the procedural HDRI sky (equirect texture -> PMREM).
   try {
-    const hdri = createHDRISky(renderer, SUN_DIR);
+    const hdri = createHDRISky(renderer, SUN_DIR, options);
     return hdri.envMap;
   } catch (err) {
     console.warn('HDRI sky unavailable, using the procedural fallback environment.', err);
@@ -656,6 +657,8 @@ function buildMountains(scene) {
   group.name = 'far-mountains';
   const baseLow = new THREE.Color(0x9b6078);
   const baseHigh = new THREE.Color(0x3d3160);
+  // Every mountain shares one material, so the whole range merges into one mesh.
+  const mountainMat = new THREE.MeshBasicMaterial({ vertexColors: true, fog: true });
   const peaks = [
     [18, 760, 180],
     [45, 700, 150],
@@ -708,12 +711,12 @@ function buildMountains(scene) {
     }
     geo.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
     geo.computeVertexNormals();
-    const mat = new THREE.MeshBasicMaterial({ vertexColors: true, fog: true });
-    const mesh = new THREE.Mesh(geo, mat);
+    const mesh = new THREE.Mesh(geo, mountainMat);
     mesh.position.set(x, -3 + height / 2, z);
     mesh.rotation.y = rand() * Math.PI * 2;
     group.add(mesh);
   }
+  mergeStatic(group, { name: 'mountains' });
   scene.add(group);
   return group;
 }
@@ -1000,6 +1003,8 @@ function buildGrandstand(scene, world, RAPIER, fixed, track) {
   wrapper.rotation.y = theta;
   // Inner group stays in Sunset coordinates; the wrapper moves and turns them.
   group.position.set(cx - STAND_OLD_START.x, 0, -STAND_OLD_START.z);
+  // Collapse the many concrete, seat, roof and rail parts into a few meshes.
+  mergeStatic(group, { name: 'grandstand' });
   wrapper.add(group);
   scene.add(wrapper);
 
@@ -2018,6 +2023,8 @@ function buildVillage(scene, world, RAPIER, fixed, track, occupied) {
   shutters.castShadow = false;
   doorSteps.receiveShadow = true;
   group.add(windows, frames, sills, shutters, attics, atticRings, doors, doorFrames, doorSteps);
+  // Merge the house walls, roofs and trims per material (instanced parts stay).
+  mergeStatic(group, { name: 'village' });
   scene.add(group);
   return { group, center: vc };
 }
@@ -2640,7 +2647,7 @@ export function buildWorld(scene, physics, RAPIER, track, quality = 'high') {
     // main.js normally builds the HDRI through createEnvironmentTexture first;
     // this keeps the sky working even if buildWorld is called on its own.
     try {
-      hdri = createHDRISky(track.renderer, SUN_DIR);
+      hdri = createHDRISky(track.renderer, SUN_DIR, { lowRes: quality === 'low' });
     } catch (err) {
       console.warn('HDRI sky unavailable, using the sky dome fallback.', err);
       hdri = null;
@@ -2683,6 +2690,8 @@ export function buildWorld(scene, physics, RAPIER, track, quality = 'high') {
   // Planar reflection costs one extra scene render, so it is reserved for the
   // high quality preset; low quality keeps the analytic sky reflection only.
   let reflectionEnabled = quality !== 'low';
+  let reflectionEvery = 1;
+  let reflectionCount = 0;
 
   const env = {
     sky,
@@ -2698,8 +2707,18 @@ export function buildWorld(scene, physics, RAPIER, track, quality = 'high') {
       syncCones(props.cones, props.coneMesh);
     },
     syncCones: () => syncCones(props.cones, props.coneMesh),
-    setQuality(q) {
+    setQuality(q, opts = {}) {
       reflectionEnabled = q !== 'low';
+      const handheld = !!opts.handheld;
+      // Handhelds render the mirror at a lower resolution and every other frame.
+      const refl = ocean.reflection;
+      refl.resolutionScale = handheld ? 0.34 : 0.5;
+      refl.minWidth = handheld ? 128 : 192;
+      refl.minHeight = handheld ? 96 : 128;
+      refl.maxWidth = handheld ? 512 : 1024;
+      refl.maxHeight = handheld ? 320 : 512;
+      reflectionEvery = handheld ? 2 : 1;
+      reflectionCount = 0;
       if (!reflectionEnabled) ocean.mat.uniforms.uReflectionStrength.value = 0;
     },
     update(dt, time, camera, focus) {
@@ -2757,6 +2776,9 @@ export function buildWorld(scene, physics, RAPIER, track, quality = 'high') {
         ocean.mat.uniforms.uReflectionStrength.value = 0;
         return false;
       }
+      // Cadence: every frame normally, every other frame on handhelds.
+      reflectionCount += 1;
+      if (reflectionEvery > 1 && (reflectionCount - 1) % reflectionEvery !== 0) return false;
       reflectionHidden.length = 0;
       reflectionHidden.push(ocean.mesh, island.foam);
       // Transparent particle clouds (tyre smoke, sparks, ambient motes) are

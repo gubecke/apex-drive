@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { clamp, lerp, mulberry32, makeCanvas } from './utils.js';
 import { createAsphaltNormalMap, createAsphaltRoughnessMap, createAsphaltAOMap } from './normalMaps.js';
 import { getCircuit, DEFAULT_CIRCUIT_ID } from './circuits.js';
+import { mergeStatic } from './mergeUtil.js';
 
 export const ROAD_HALF = 6.6;
 export const ROAD_WIDTH = ROAD_HALF * 2;
@@ -931,6 +932,12 @@ export class Track {
       this.flags.push(flag);
     }
 
+    // Merge the static gantry structure per material; the two flags keep their
+    // own meshes because they flutter every frame.
+    mergeStatic(g, {
+      skip: (obj) => !!(obj.userData && obj.userData.flagSide !== undefined),
+      name: 'gantry',
+    });
     this.gantry = g;
     this.gantryGate = gate;
     this.group.add(g);
@@ -1121,6 +1128,8 @@ export class Track {
       signFront.position.set(0, 6.32, 0.085);
       g.add(signFront);
 
+      // ~36 parts per checkpoint share 6 materials: merge them per material.
+      mergeStatic(g, { name: 'gate' });
       this.group.add(g);
       this.gates[i] = {
         index: i,
