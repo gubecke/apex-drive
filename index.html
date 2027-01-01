@@ -259,6 +259,9 @@
               <span class="minimap-label" id="minimap-label">SUNSET CIRCUIT</span>
             </div>
             <div class="hud-actions">
+              <button id="btn-look" class="icon-btn glass look-btn" type="button" aria-label="Hold to look behind">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5C6.8 5 3 9 2 12c1 3 4.8 7 10 7s9-4 10-7c-1-3-4.8-7-10-7Zm0 11.4A4.4 4.4 0 1 1 12 7.6a4.4 4.4 0 0 1 0 8.8Zm0-2.2a2.2 2.2 0 1 0 0-4.4 2.2 2.2 0 0 0 0 4.4Z" fill="currentColor"/></svg>
+              </button>
               <button id="btn-camera" class="icon-btn glass" type="button" aria-label="Change camera">
                 <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 8.2h3.2l1.2-2h7.2l1.2 2H20a1.5 1.5 0 0 1 1.5 1.5v8.1A1.5 1.5 0 0 1 20 19.3H4a1.5 1.5 0 0 1-1.5-1.5V9.7A1.5 1.5 0 0 1 4 8.2Zm8 2.3a3.8 3.8 0 1 0 0 7.6 3.8 3.8 0 0 0 0-7.6Z" fill="currentColor"/></svg>
               </button>
@@ -379,6 +382,9 @@
             </button>
           </div>
         </div>
+        <button id="touch-reset" class="touch-btn touch-reset-btn" type="button" aria-label="Back on track">
+          <span>RESET</span>
+        </button>
       </div>
 
       <!-- Pause overlay -->
@@ -448,6 +454,18 @@
             <div class="setting-row">
               <div><strong>Left-handed touch</strong><small>Steering pad on the right, pedals on the left</small></div>
               <button class="switch" id="set-touch-left" type="button" role="switch" aria-checked="false" aria-label="Left-handed touch controls"><i></i></button>
+            </div>
+            <div class="setting-row">
+              <div><strong>Vibrations</strong><small>Touch mode: vibration on impacts and chimes</small></div>
+              <button class="switch" id="set-vibrate" type="button" role="switch" aria-checked="true" aria-label="Vibrations"><i></i></button>
+            </div>
+            <div class="setting-row">
+              <div><strong>Steering sensitivity</strong><small>Low: smoother · High: sharper response</small></div>
+              <div class="segmented" role="group" aria-label="Steering sensitivity">
+                <button id="set-steer-low" type="button">LOW</button>
+                <button id="set-steer-normal" type="button">NORMAL</button>
+                <button id="set-steer-high" type="button">HIGH</button>
+              </div>
             </div>
             <div class="setting-row">
               <div><strong>Graphics</strong><small>Shadows and render resolution</small></div>
@@ -550,6 +568,7 @@
                 <li><span><kbd>A</kbd><kbd>D</kbd> / <kbd>←</kbd><kbd>→</kbd></span><b>Steer</b></li>
                 <li><span><kbd>Space</kbd></span><b>Handbrake</b></li>
                 <li><span><kbd>C</kbd></span><b>Change camera</b></li>
+                <li><span><kbd>B</kbd></span><b>Hold to look behind</b></li>
                 <li><span><kbd>R</kbd></span><b>Reset to track</b></li>
                 <li><span><kbd>P</kbd> / <kbd>Esc</kbd></span><b>Pause</b></li>
                 <li><span><kbd>M</kbd></span><b>Mute audio</b></li>
@@ -564,6 +583,8 @@
                 <li><span class="pill-ico">GAS</span><b>Accelerate (auto gas drives too)</b></li>
                 <li><span class="pill-ico">BRAKE</span><b>Brake · Reverse</b></li>
                 <li><span class="pill-ico">DRIFT</span><b>Handbrake slide</b></li>
+                <li><span class="pill-ico">RESET</span><b>Back on track (+2 s penalty in Duel and Cup)</b></li>
+                <li><span class="pill-ico">◉</span><b>Look behind: hold the eye button, top right</b></li>
                 <li><span class="pill-ico">◎</span><b>Camera button, top right</b></li>
                 <li><span class="pill-ico">Ⅱ</span><b>Pause button, top right</b></li>
                 <li><span class="pill-ico">⛶</span><b>Fullscreen button, top right</b></li>
@@ -602,6 +623,7 @@
             <div id="row-bestlap" class="is-hidden"><span>BEST LAP</span><strong id="results-bestlap">00:00.00</strong></div>
           </div>
           <div id="results-sectors" class="results-sectors is-hidden"></div>
+          <div id="results-laps" class="results-laps is-hidden"></div>
           <div id="results-standings" class="results-standings is-hidden"></div>
           <div class="medal-targets" id="results-targets">
             <span><i class="medal-dot gold"></i>GOLD <b id="results-gold">46.00</b></span>

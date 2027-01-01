@@ -1131,6 +1131,11 @@ kbd {
   background: rgba(12, 15, 26, 0.62);
 }
 
+.hud-actions .icon-btn.is-pressed {
+  border-color: rgba(255, 179, 71, 0.65);
+  background: rgba(255, 140, 60, 0.28);
+}
+
 .hud-bottom {
   position: absolute;
   right: calc(22px + var(--safe-right));
@@ -1594,6 +1599,23 @@ body.touch-left .touch-steer-area {
 }
 
 body.touch-left .touch-pedals {
+  right: auto;
+  left: calc(18px + var(--safe-left));
+}
+
+.touch-ui .touch-reset-btn {
+  position: absolute;
+  right: calc(18px + var(--safe-right));
+  bottom: calc(112px + var(--safe-bottom));
+  z-index: 26;
+  min-width: 76px;
+  height: 38px;
+  padding: 0 12px;
+  border-radius: 12px;
+  font-size: 0.68rem;
+}
+
+body.touch-left .touch-reset-btn {
   right: auto;
   left: calc(18px + var(--safe-left));
 }
@@ -4222,6 +4244,34 @@ body.touch-left .touch-pedals {
   color: #8fffc6;
 }
 
+.results-laps {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: -4px 0 11px;
+}
+
+.results-laps.is-hidden {
+  display: none;
+}
+
+.results-laps span {
+  padding: 3px 9px;
+  border-radius: 7px;
+  background: rgba(255, 255, 255, 0.06);
+  color: var(--ink-dim);
+  font-size: 0.6rem;
+  font-weight: 800;
+  letter-spacing: 0.07em;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.results-laps span.is-best {
+  background: rgba(109, 255, 176, 0.13);
+  color: #8fffc6;
+}
+
 /* Results: cup standings and next round */
 .results-standings {
   display: flex;
@@ -4661,6 +4711,21 @@ body.touch-left .touch-pedals {
   cursor: default;
 }
 
+.cup-resume {
+  width: 100%;
+  min-height: 32px;
+  justify-content: center;
+  border-color: rgba(255, 179, 71, 0.5);
+}
+
+.cup-resume .btn-copy strong {
+  font-size: 0.78rem;
+}
+
+.cup-round.is-resume {
+  border-color: rgba(255, 179, 71, 0.55);
+}
+
 /* Wide desktop: two-column pause settings so everything fits without scroll */
 @media (min-width: 1000px) {
   .pause-modal {
@@ -4971,6 +5036,21 @@ body.hud-large .hud-bottom {
     width: 74px;
     height: 74px;
     border-radius: 22px;
+  }
+
+  .touch-reset-btn {
+    right: calc(14px + var(--safe-right));
+    bottom: calc(102px + var(--safe-bottom));
+    min-width: 68px;
+    height: 34px;
+    padding: 0 10px;
+    border-radius: 11px;
+    font-size: 0.62rem;
+  }
+
+  body.touch-left .touch-reset-btn {
+    right: auto;
+    left: calc(14px + var(--safe-left));
   }
 
   .touch-mode .hud-bottom {

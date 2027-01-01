@@ -15,6 +15,9 @@ export class RaceAudio {
     this.engineNodes = null;
     this.tireNodes = null;
     this.windNodes = null;
+    this.rivalNodes = null;
+    this.slipNodes = null;
+    this._cues = null;
     this.rumbleNodes = null;
     this.rumbleNoise = null;
     this.rumbleGain = null;
@@ -65,6 +68,8 @@ export class RaceAudio {
       this._buildEngine();
       this._buildTires();
       this._buildWind();
+      this._buildRival();
+      this._buildSlipstream();
       this._buildRumble();
       this._buildAmbience();
       this.started = true;
@@ -388,6 +393,81 @@ export class RaceAudio {
     this.windNodes = { lp, gain: g };
   }
 
+  // Nearby rival engine: a low saw/square hum with a noise layer, panned to
+  // the side where the rival sits. The main loop sets its level each frame.
+  _buildRival() {
+    const ctx = this.ctx;
+    const gain = ctx.createGain();
+    gain.gain.value = 0;
+    let pan = null;
+    if (typeof ctx.createStereoPanner === 'function') {
+      pan = ctx.createStereoPanner();
+      gain.connect(pan);
+      pan.connect(this.master);
+    } else {
+      gain.connect(this.master);
+    }
+    const filter = ctx.createBiquadFilter();
+    filter.type = 'lowpass';
+    filter.frequency.value = 420;
+    filter.Q.value = 0.7;
+    const osc = ctx.createOscillator();
+    osc.type = 'sawtooth';
+    osc.frequency.value = 80;
+    const oscGain = ctx.createGain();
+    oscGain.gain.value = 0.5;
+    osc.connect(oscGain);
+    oscGain.connect(filter);
+    const sub = ctx.createOscillator();
+    sub.type = 'square';
+    sub.frequency.value = 40;
+    const subGain = ctx.createGain();
+    subGain.gain.value = 0.32;
+    sub.connect(subGain);
+    subGain.connect(filter);
+    const src = ctx.createBufferSource();
+    src.buffer = this.noiseBuffer;
+    src.loop = true;
+    const bp = ctx.createBiquadFilter();
+    bp.type = 'bandpass';
+    bp.frequency.value = 620;
+    bp.Q.value = 0.8;
+    const noiseGain = ctx.createGain();
+    noiseGain.gain.value = 0.3;
+    src.connect(bp);
+    bp.connect(noiseGain);
+    noiseGain.connect(filter);
+    filter.connect(gain);
+    osc.start();
+    sub.start();
+    src.start();
+    this.rivalNodes = { gain, filter, osc, sub, pan, bp };
+  }
+
+  // Air rush that rises while the car drafts behind a rival.
+  _buildSlipstream() {
+    const ctx = this.ctx;
+    const src = ctx.createBufferSource();
+    src.buffer = this.noiseBuffer;
+    src.loop = true;
+    const bp = ctx.createBiquadFilter();
+    bp.type = 'bandpass';
+    bp.frequency.value = 900;
+    bp.Q.value = 0.7;
+    const gain = ctx.createGain();
+    gain.gain.value = 0;
+    src.connect(bp);
+    bp.connect(gain);
+    gain.connect(this.master);
+    src.start();
+    this.slipNodes = { bp, gain };
+  }
+
+  /** Live race cues from main.js: nearest rival level + side, slipstream level. */
+  setRaceCues(cues) {
+    this._cues = cues || null;
+  }
+
   _buildRumble() {
     const ctx = this.ctx;
     const src = ctx.createBufferSource();
@@ -448,6 +528,8 @@ export class RaceAudio {
       this.tireNodes.gain.gain.setTargetAtTime(0, now, 0.08);
       this.windNodes.gain.gain.setTargetAtTime(0, now, 0.1);
       this.rumbleNodes.gain.gain.setTargetAtTime(0, now, 0.08);
+      if (this.rivalNodes) this.rivalNodes.gain.gain.setTargetAtTime(0, now, 0.1);
+      if (this.slipNodes) this.slipNodes.gain.gain.setTargetAtTime(0, now, 0.1);
       return;
     }
 
@@ -500,6 +582,30 @@ export class RaceAudio {
     const rumbleTarget = state === 'playing' && !car.vehicle.onRoad ? clamp(v.planarSpeed / 26, 0, 1) * 0.2 : 0;
     this.rumbleNodes.gain.gain.setTargetAtTime(rumbleTarget, now, 0.08);
     this.rumbleNodes.lp.frequency.setTargetAtTime(110 + speedNorm * 160, now, 0.1);
+
+    // Nearby rival engine (Duel and Cup) and slipstream rush.
+    const cues = this._cues;
+    const cueOn = state === 'playing' && cues;
+    const rivalLevel = cueOn ? clamp(Number(cues.rivalLevel) || 0, 0, 1) : 0;
+    const rivalPan = cueOn ? clamp(Number(cues.rivalPan) || 0, -1, 1) : 0;
+    const slipLevel = cueOn ? clamp(Number(cues.slipLevel) || 0, 0, 1) : 0;
+    if (this.rivalNodes) {
+      const rn = this.rivalNodes;
+      rn.gain.gain.setTargetAtTime(rivalLevel * 0.2, now, 0.09);
+      if (rn.pan && rn.pan.pan) rn.pan.pan.setTargetAtTime(rivalPan, now, 0.12);
+      if (rivalLevel > 0.01) {
+        const pitch = 68 + rivalLevel * 70 + speedNorm * 45;
+        rn.osc.frequency.setTargetAtTime(pitch, now, 0.09);
+        rn.sub.frequency.setTargetAtTime(pitch * 0.5, now, 0.09);
+        rn.filter.frequency.setTargetAtTime(360 + rivalLevel * 1200, now, 0.1);
+        rn.bp.frequency.setTargetAtTime(520 + rivalLevel * 900, now, 0.1);
+      }
+    }
+    if (this.slipNodes) {
+      const sn = this.slipNodes;
+      sn.gain.gain.setTargetAtTime(slipLevel * 0.16, now, 0.12);
+      if (slipLevel > 0.01) sn.bp.frequency.setTargetAtTime(700 + slipLevel * 900 + speedNorm * 250, now, 0.12);
+    }
 
     // Exhaust pop / blip on upshifts for a bit of drama.
     if (v.gear !== this._lastGear && !v.reversing && this._lastGear >= 1) {

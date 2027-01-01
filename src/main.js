@@ -36,6 +36,7 @@ const STORAGE_BEST = 'apexdrive.best.v1';
 const STORAGE_GOALS = 'apexdrive.goals.v1';
 const STORAGE_CUPS = 'apexdrive.cups.v1';
 const STORAGE_CUP_PENDING = 'apexdrive.cupsession.v1';
+const STORAGE_CUP_RESUME = 'apexdrive.cupresume.v1';
 const STORAGE_TASKS = 'apexdrive.tasks.v1';
 const SECTORS_PREFIX = 'apexdrive.sectors.v1.';
 
@@ -63,6 +64,9 @@ const RIVAL_CONTACT_COOLDOWN = 0.45;
 const SLIPSTREAM_RANGE_M = 22;
 const SLIPSTREAM_LANE_M = 6.5;
 const SLIPSTREAM_ACCEL = 3.2;
+// Back on track in Duel and Cup costs this many seconds of race time.
+const RESET_PENALTY_S = 2;
+const STEER_SENSITIVITY = { low: 0.78, normal: 1, high: 1.28 };
 
 const DEFAULT_KEYS = {
   throttle: 'KeyW',
@@ -71,6 +75,7 @@ const DEFAULT_KEYS = {
   right: 'KeyD',
   handbrake: 'Space',
   camera: 'KeyC',
+  lookBack: 'KeyB',
   reset: 'KeyR',
   pause: 'KeyP',
 };
@@ -81,6 +86,7 @@ const KEY_ACTIONS = [
   { id: 'right', label: 'Steer right' },
   { id: 'handbrake', label: 'Handbrake' },
   { id: 'camera', label: 'Change camera' },
+  { id: 'lookBack', label: 'Look behind' },
   { id: 'reset', label: 'Reset to track' },
   { id: 'pause', label: 'Pause' },
 ];
@@ -138,6 +144,8 @@ const defaultSettings = {
   touch: isTouchDevice,
   autoGas: isTouchDevice,
   touchLeft: false,
+  vibrate: true,
+  steerSensitivity: 'normal',
   quality: isHandheld ? 'low' : 'high',
   car: 0,
   paints: {},
@@ -165,6 +173,8 @@ settings.quality = settings.quality === 'low' ? 'low' : 'high';
 settings.touch = !!settings.touch;
 settings.autoGas = settings.autoGas !== false;
 settings.touchLeft = !!settings.touchLeft;
+settings.vibrate = settings.vibrate !== false;
+settings.steerSensitivity = ['low', 'normal', 'high'].includes(settings.steerSensitivity) ? settings.steerSensitivity : 'normal';
 settings.music = settings.music !== false;
 settings.laps = [1, 3, 5].includes(Number(settings.laps)) ? Number(settings.laps) : 1;
 settings.rivals = [1, 2, 3].includes(Number(settings.rivals)) ? Number(settings.rivals) : 2;
@@ -186,6 +196,7 @@ if (!CIRCUITS.some((c) => c.id === settings.circuit)) settings.circuit = DEFAULT
 const bestTimes = loadJSON(STORAGE_BEST, {});
 const cupSave = normalizeCupSave(loadJSON(STORAGE_CUPS, {}));
 const saveCups = () => saveJSON(STORAGE_CUPS, cupSave);
+let cupResume = loadCupResume();
 const tasksStorageKey = (cid = circuitId) => `${STORAGE_TASKS}.${cid}`;
 const sectorsStorageKey = (carId, cid = circuitId) => `${SECTORS_PREFIX}${cid}.${carId}`;
 const saveSettings = () => saveJSON(STORAGE_SETTINGS, settings);
@@ -210,6 +221,34 @@ function loadPendingCupRound() {
 function clearPendingCupRound() {
   try {
     localStorage.removeItem(STORAGE_CUP_PENDING);
+  } catch (err) {
+    // Storage unavailable: nothing to clear.
+  }
+}
+
+// A cup round left mid-race (pause -> GARAGE) can be resumed from the cup
+// screen: it restarts on the grid of that round, with its circuit loaded.
+function loadCupResume() {
+  const raw = loadJSON(STORAGE_CUP_RESUME, null);
+  if (!raw || typeof raw.cupId !== 'string') return null;
+  const cup = CUPS.find((c) => c.id === raw.cupId);
+  const roundIndex = Math.floor(Number(raw.roundIndex));
+  if (!cup || !Number.isFinite(roundIndex)) return null;
+  return { cupId: cup.id, roundIndex: clamp(roundIndex, 0, cup.rounds.length - 1) };
+}
+
+function saveCupResume(session) {
+  if (!session || typeof session.cupId !== 'string') return;
+  const cup = CUPS.find((c) => c.id === session.cupId);
+  if (!cup) return;
+  cupResume = { cupId: cup.id, roundIndex: clamp(Math.floor(Number(session.roundIndex) || 0), 0, cup.rounds.length - 1) };
+  saveJSON(STORAGE_CUP_RESUME, cupResume);
+}
+
+function clearCupResume() {
+  cupResume = null;
+  try {
+    localStorage.removeItem(STORAGE_CUP_RESUME);
   } catch (err) {
     // Storage unavailable: nothing to clear.
   }
@@ -303,6 +342,7 @@ let finishTimerFx = 0;
 let duelGapMeters = 0;
 let lastGridPos = 0;
 let slipstreamActive = false;
+let slipstreamStrength = 0;
 let rivalContactCooldown = [0, 0, 0];
 
 const drift = { active: false, pending: 0, mult: 1, time: 0, grace: 0, offRoad: 0 };
@@ -315,7 +355,7 @@ let camInit = false;
 let menuOrbit = 0;
 
 let keys = new Set();
-const touchInput = { left: false, right: false, gas: false, brake: false, handbrake: false, steer: 0 };
+const touchInput = { left: false, right: false, gas: false, brake: false, handbrake: false, look: false, steer: 0 };
 let throttleSmoothed = 0;
 let brakeSmoothed = 0;
 let steerSmoothed = 0;
@@ -386,6 +426,7 @@ function cacheUI() {
     duelPos: $('duel-pos'),
     duelGap: $('duel-gap'),
     slipChip: $('slip-chip'),
+    btnLook: $('btn-look'),
     freeGoals: $('free-goals'),
     fgCoins: $('fg-coins'),
     fgZones: $('fg-zones'),
@@ -452,6 +493,7 @@ function cacheUI() {
     touchGas: $('touch-gas'),
     touchBrake: $('touch-brake'),
     touchHandbrake: $('touch-handbrake'),
+    touchReset: $('touch-reset'),
     touchSteerStrip: $('touch-steer-strip'),
     touchSteerThumb: $('touch-steer-thumb'),
     // Cup select
@@ -472,6 +514,10 @@ function cacheUI() {
     radioName: $('radio-name'),
     setAutoGas: $('set-autogas'),
     setTouchLeft: $('set-touch-left'),
+    setVibrate: $('set-vibrate'),
+    setSteerLow: $('set-steer-low'),
+    setSteerNormal: $('set-steer-normal'),
+    setSteerHigh: $('set-steer-high'),
     setHudSmall: $('set-hud-small'),
     setHudNormal: $('set-hud-normal'),
     setHudLarge: $('set-hud-large'),
@@ -488,6 +534,7 @@ function cacheUI() {
     rowBestLap: $('row-bestlap'),
     resultsBestLap: $('results-bestlap'),
     resultsSectors: $('results-sectors'),
+    resultsLaps: $('results-laps'),
     resultsStandings: $('results-standings'),
     btnAgainLabel: $('btn-again-label'),
     // Free roam task counters
@@ -1219,7 +1266,7 @@ function registerServiceWorker() {
 }
 
 function haptic(ms) {
-  if (!settings.touch) return;
+  if (!settings.touch || !settings.vibrate) return;
   try {
     if (typeof navigator !== 'undefined' && navigator.vibrate) navigator.vibrate(ms);
   } catch (err) {
@@ -1406,6 +1453,13 @@ function syncSettingsUI() {
   if (ui.setAmbient) ui.setAmbient.setAttribute('aria-checked', settings.ambient ? 'true' : 'false');
   if (ui.setAutoGas) ui.setAutoGas.setAttribute('aria-checked', settings.autoGas ? 'true' : 'false');
   if (ui.setTouchLeft) ui.setTouchLeft.setAttribute('aria-checked', settings.touchLeft ? 'true' : 'false');
+  if (ui.setVibrate) ui.setVibrate.setAttribute('aria-checked', settings.vibrate ? 'true' : 'false');
+  for (const [el, level] of [[ui.setSteerLow, 'low'], [ui.setSteerNormal, 'normal'], [ui.setSteerHigh, 'high']]) {
+    if (!el) continue;
+    const on = settings.steerSensitivity === level;
+    el.classList.toggle('is-active', on);
+    el.setAttribute('aria-pressed', on ? 'true' : 'false');
+  }
   if (ui.radioName) {
     let name = ['SUNSET FM', 'NIGHT DRIVE', 'COAST RADIO'][settings.musicTrack] || 'SUNSET FM';
     try { if (music && music.trackName) name = music.trackName; } catch (err) { /* ignore */ }
@@ -1490,10 +1544,11 @@ function readControls(dt) {
   if (throttle === 0 && throttleSmoothed < 0.002) throttleSmoothed = 0;
   if (brake === 0 && brakeSmoothed < 0.002) brakeSmoothed = 0;
 
-  return { throttle: throttleSmoothed, brake: brakeSmoothed, steer: steerSmoothed, handbrake };
+  const sens = STEER_SENSITIVITY[settings.steerSensitivity] ?? 1;
+  return { throttle: throttleSmoothed, brake: brakeSmoothed, steer: clamp(steerSmoothed * sens, -1, 1), handbrake };
 }
 
-function bindHoldButton(el, key) {
+function bindHoldButton(el, key, autoTouch = true) {
   if (!el) return;
   const setState = (on) => {
     touchInput[key] = on;
@@ -1509,7 +1564,7 @@ function bindHoldButton(el, key) {
       // Some browsers do not allow capture; the press still works.
     }
     setState(true);
-    if (ui.setTouch.getAttribute('aria-checked') !== 'true') {
+    if (autoTouch && ui.setTouch.getAttribute('aria-checked') !== 'true') {
       settings.touch = true;
       saveSettings();
       syncSettingsUI();
@@ -1603,7 +1658,13 @@ function resetCarToTrack() {
   hide(ui.wrongWay);
   cancelDrift();
   shakeImpulse = 0;
-  toast('BACK ON TRACK', '', 1.0);
+  if (mode === 'duel' || mode === 'cup') {
+    raceTime += RESET_PENALTY_S;
+    toast(`BACK ON TRACK · +${RESET_PENALTY_S.toFixed(1)} S PENALTY`, 'gold', 1.5);
+    haptic(20);
+  } else {
+    toast('BACK ON TRACK', '', 1.0);
+  }
 }
 
 function fullscreenElement() {
@@ -1726,6 +1787,7 @@ function resetRaceState() {
   rivalFinishedFlags = [];
   lastGridPos = 0;
   slipstreamActive = false;
+  slipstreamStrength = 0;
   rivalContactCooldown = [0, 0, 0];
   resultsPrimary = 'again';
   hide(ui.splitDelta);
@@ -1737,6 +1799,9 @@ function resetRaceState() {
 }
 
 function enterMenu() {
+  if (mode === 'cup' && cupSession && (state === 'playing' || state === 'countdown' || state === 'paused')) {
+    saveCupResume(cupSession);
+  }
   state = 'menu';
   mode = 'timeAttack';
   keys.clear();
@@ -1775,6 +1840,7 @@ function enterMenu() {
   hide(ui.freeGoals);
   hide(ui.splitDelta);
   slipstreamActive = false;
+  slipstreamStrength = 0;
   menuOrbit = 0;
   camInit = false;
   applyTouchMode();
@@ -1823,6 +1889,7 @@ function startRace(newMode) {
     cupInfoRound = cupRoundOf(cupSession.cupId, cupSession.roundIndex);
     cupSession = { cupId: cupInfoRound.cup.id, roundIndex: cupInfoRound.roundIndex };
   }
+  if (mode === 'cup' && cupInfoRound) clearCupResume();
   // Cup rounds start the player further back: pole in round 1, then P2, then P3.
   const playerSlotIndex = mode === 'cup' && cupInfoRound ? clamp(cupInfoRound.roundIndex, 0, 2) : 0;
   const playerSlot = GRID_SLOTS[playerSlotIndex];
@@ -1997,6 +2064,7 @@ function endRaceCleanup() {
   hide(ui.slipChip);
   hide(ui.splitDelta);
   slipstreamActive = false;
+  slipstreamStrength = 0;
   wrongWayTimer = 0;
   wrongWayVisible = false;
   keys.clear();
@@ -2151,6 +2219,10 @@ function completeGridLap() {
     return;
   }
   const lapTime = raceTime - lapStartTime;
+  if (lapTime > 0.01) {
+    lapTimes.push(lapTime);
+    if (lapTime < bestLapRun) bestLapRun = lapTime;
+  }
   lapIndex += 1;
   lapStartTime = raceTime;
   lapSplits = new Array(GATE_COUNT).fill(null);
@@ -2169,6 +2241,13 @@ function finishGridRace(playerFinished) {
   if (state !== 'playing' || (mode !== 'duel' && mode !== 'cup')) return;
   state = 'finished';
   const finalTime = raceTime;
+  if (playerFinished) {
+    const lastLap = finalTime - lapStartTime;
+    if (lastLap > 0.01) {
+      lapTimes.push(lastLap);
+      if (lastLap < bestLapRun) bestLapRun = lastLap;
+    }
+  }
   const count = activeRivalCount();
   const active = rivals.slice(0, count);
 
@@ -2233,6 +2312,7 @@ function finishGridRace(playerFinished) {
       completedNow: rec.completedNow,
       nextRound: nextRoundIndex(rec.entry),
     };
+    clearCupResume();
     updateCupUI();
   } else {
     bonus = won ? 1100 : pos === 2 ? 450 : 250;
@@ -2262,6 +2342,9 @@ function finishGridRace(playerFinished) {
     time: finalTime,
     best: bestTimes[bestKey(car.spec.id)],
     isNewBest: false,
+    laps: lapsTotal,
+    lapTimes: lapTimes.slice(),
+    bestLap: Number.isFinite(bestLapRun) ? bestLapRun : finalTime,
     topSpeed,
     style: Math.floor(styleTotal) + bonus,
     medal: won ? 'gold' : 'finisher',
@@ -2311,7 +2394,7 @@ function showResults() {
   ui.resultsSpeed.innerHTML = `${Math.round(r.topSpeed)} <small>KM/H</small>`;
   setText(ui.resultsStyle, r.style.toLocaleString('en-US'));
   setText(ui.resultsCar, spec.name);
-  const showBestLap = !grid && r.laps > 1;
+  const showBestLap = r.laps > 1 && Number.isFinite(r.bestLap);
   if (ui.rowBestLap) ui.rowBestLap.classList.toggle('is-hidden', !showBestLap);
   if (showBestLap) setText(ui.resultsBestLap, formatTime(r.bestLap));
   if (ui.resultsSectors) {
@@ -2327,6 +2410,19 @@ function showResults() {
     } else {
       ui.resultsSectors.classList.add('is-hidden');
       ui.resultsSectors.innerHTML = '';
+    }
+  }
+  if (ui.resultsLaps) {
+    const laps = Array.isArray(r.lapTimes) ? r.lapTimes : [];
+    const showLaps = grid && r.laps > 1 && laps.length > 1;
+    ui.resultsLaps.classList.toggle('is-hidden', !showLaps);
+    if (showLaps) {
+      const best = Number.isFinite(r.bestLap) ? r.bestLap : Infinity;
+      ui.resultsLaps.innerHTML = laps
+        .map((t, i) => `<span${Math.abs(t - best) < 0.0005 ? ' class="is-best"' : ''}>L${i + 1} ${t.toFixed(2)}</span>`)
+        .join('');
+    } else {
+      ui.resultsLaps.innerHTML = '';
     }
   }
   const targets = targetsFor(spec, circuitId);
@@ -2527,6 +2623,7 @@ function updateRaceStep(dt, near, postVel) {
   // Grid rivals: follow the circuit, record when each one finishes, resolve
   // contacts with the player and give a slipstream behind a rival.
   slipstreamActive = false;
+  slipstreamStrength = 0;
   if ((mode === 'duel' || mode === 'cup') && lapTracker) {
     lapTracker.update(pos.x, pos.z);
     const count = activeRivalCount();
@@ -2541,7 +2638,7 @@ function updateRaceStep(dt, near, postVel) {
     for (let i = 0; i < count; i++) {
       const r = rivals[i];
       if (!r) continue;
-      r.update(dt, time, { meters: playerMeters });
+      r.update(dt, time, { meters: playerMeters, lateral: near.lateral });
       if (r.finished && !rivalFinishedFlags[i]) {
         rivalFinishedFlags[i] = true;
         rivalFinishOrder.push(i);
@@ -2586,6 +2683,7 @@ function updateRaceStep(dt, near, postVel) {
     }
     if (slip > 0.08) {
       slipstreamActive = true;
+      slipstreamStrength = slip;
       const boost = mass * SLIPSTREAM_ACCEL * slip * dt;
       try {
         car.body.applyImpulse({ x: fwdX * boost, y: 0, z: fwdZ * boost }, true);
@@ -2842,6 +2940,34 @@ function updateFreeStep(dt) {
   updateTrafficStep(dt);
 }
 
+// Live cues for the audio engine: nearest rival engine (level + pan) and draft.
+function raceAudioCues() {
+  if (state !== 'playing' || !car || (mode !== 'duel' && mode !== 'cup')) return null;
+  const count = activeRivalCount();
+  if (!count) return null;
+  const pos = car.body.translation();
+  const yaw = car.vehicle.getYaw();
+  const rightX = Math.cos(yaw);
+  const rightZ = -Math.sin(yaw);
+  let best = 0;
+  let pan = 0;
+  for (let i = 0; i < count; i++) {
+    const r = rivals[i];
+    if (!r || r.finished) continue;
+    const rp = r.position;
+    const dx = rp.x - pos.x;
+    const dz = rp.z - pos.z;
+    const dist = Math.hypot(dx, dz);
+    const level = clamp(1 - dist / 20, 0, 1);
+    if (level > best) {
+      best = level;
+      pan = dist > 0.5 ? clamp((dx * rightX + dz * rightZ) / dist, -1, 1) : 0;
+    }
+  }
+  const speedFactor = 0.55 + 0.45 * clamp(car.vehicle.planarSpeed / 40, 0, 1);
+  return { rivalLevel: best * best * speedFactor, rivalPan: pan, slipLevel: slipstreamStrength };
+}
+
 /* --------------------------------------------------------------------------
    Frame update: camera, effects, HUD
    -------------------------------------------------------------------------- */
@@ -2912,7 +3038,10 @@ function frame(now) {
     env.update(dt, time, camera, { x: 0, y: 0, z: 0 });
   }
 
-  if (audio) audio.update(dt, car, state, settings);
+  if (audio) {
+    audio.setRaceCues(raceAudioCues());
+    audio.update(dt, car, state, settings);
+  }
   if (music) {
     music.setPaused(state === 'paused' || state === 'loading');
     if (car) music.setIntensity(clamp(car.vehicle.planarSpeed / 60, 0, 1));
@@ -2997,11 +3126,12 @@ function updateCamera(dt) {
   const cfg = CAMS[cameraIndex];
   const speedNorm = clamp(Math.abs(v.forwardSpeed) / 62, 0, 1);
   let shakeAmp = 0;
+  const lookHeld = keys.has(settings.keys.lookBack) || !!touchInput.look;
 
   if (cfg.hood) {
     tmpV1.set(0, 0.54, 0.38);
     car.group.localToWorld(tmpV1);
-    tmpV2.set(0, 0.48, 14);
+    tmpV2.set(0, 0.48, lookHeld ? -14 : 14);
     car.group.localToWorld(tmpV2);
     camPos.copy(tmpV1);
     camLook.copy(tmpV2);
@@ -3011,8 +3141,9 @@ function updateCamera(dt) {
     camInit = true;
   } else {
     const yaw = v.getYaw();
-    const fxDir = Math.sin(yaw);
-    const fzDir = Math.cos(yaw);
+    const dir = lookHeld ? -1 : 1;
+    const fxDir = Math.sin(yaw) * dir;
+    const fzDir = Math.cos(yaw) * dir;
     const targetX = t.x - fxDir * cfg.dist;
     const targetZ = t.z - fzDir * cfg.dist;
     const targetY = Math.max(0.55, t.y + cfg.height - 0.62);
@@ -3026,8 +3157,8 @@ function updateCamera(dt) {
       camFov = cfg.fov;
       camInit = true;
     } else {
-      const kp = 1 - Math.exp(-cfg.lambda * dt);
-      const kl = 1 - Math.exp(-9.5 * dt);
+      const kp = 1 - Math.exp(-(lookHeld ? 12 : cfg.lambda) * dt);
+      const kl = 1 - Math.exp(-(lookHeld ? 12 : 9.5) * dt);
       camPos.x += (targetX - camPos.x) * kp;
       camPos.y += (targetY - camPos.y) * kp;
       camPos.z += (targetZ - camPos.z) * kp;
@@ -3619,7 +3750,8 @@ function updateCupUI() {
   const cup = CUPS[idx];
   const prog = cupProgress(cup, getCupEntry(cupSave, cup.id));
   let label = cup.name;
-  if (prog.complete) label = `${cup.name} · ${prog.champion ? 'CHAMPION' : 'DONE'}`;
+  if (cupResume && cupResume.cupId === cup.id && !prog.complete) label = `${cup.name} · RESUME R${cupResume.roundIndex + 1}`;
+  else if (prog.complete) label = `${cup.name} · ${prog.champion ? 'CHAMPION' : 'DONE'}`;
   setText(ui.cupCurrentName, label);
 }
 
@@ -3645,6 +3777,7 @@ function refreshCupCards() {
     const unlocked = index === 0 || isCupUnlocked(cupSave, index);
     const entry = getCupEntry(cupSave, cup.id);
     const prog = cupProgress(cup, entry);
+    const resumable = unlocked && cupResume && cupResume.cupId === cup.id ? cupResume.roundIndex : -1;
     card.classList.toggle('is-locked', !unlocked);
     card.classList.toggle('is-complete', prog.complete);
     card.classList.toggle('is-champion', prog.champion);
@@ -3657,9 +3790,10 @@ function refreshCupCards() {
         const c = getCircuit(round.circuit);
         const r = entry.rounds[ri];
         const rt = getCircuitRuntime(round.circuit);
-        const result = r ? `P${r.pos} · +${r.points}` : unlocked ? 'RACE' : '—';
+        const isResume = ri === resumable;
+        const result = r ? `P${r.pos} · +${r.points}` : isResume ? 'RESUME' : unlocked ? 'RACE' : '—';
         return (
-          `<button type="button" class="cup-round${r ? ' is-done' : ''}" data-round="${ri}"${unlocked ? '' : ' disabled'}>` +
+          `<button type="button" class="cup-round${r ? ' is-done' : ''}${isResume ? ' is-resume' : ''}" data-round="${ri}"${unlocked ? '' : ' disabled'}>` +
           `<span class="cup-round-no">R${ri + 1}</span>` +
           `<span class="cup-round-name">${c.name}<small>${Math.round(rt.length)} M · ${round.laps} LAP${round.laps > 1 ? 'S' : ''}</small></span>` +
           `<span class="cup-round-result">${result}</span>` +
@@ -3668,6 +3802,9 @@ function refreshCupCards() {
       })
       .join('');
     const lockNote = !unlocked ? `<p class="cup-lock">FINISH THE ${prevName} TO UNLOCK</p>` : '';
+    const resumeNote = resumable >= 0
+      ? `<button type="button" class="btn btn-ghost btn-sm cup-resume"><span class="btn-copy"><strong>RESUME R${resumable + 1} · ${getCircuit(cup.rounds[resumable].circuit).name}</strong></span></button>`
+      : '';
     const nextIdx = nextRoundIndex(entry);
     const actionLabel = !unlocked ? 'LOCKED' : prog.complete ? 'REPLAY CUP' : prog.done > 0 ? 'CONTINUE CUP' : 'START CUP';
     const nextRound = !unlocked ? 0 : nextIdx >= 0 ? nextIdx : 0;
@@ -3680,6 +3817,7 @@ function refreshCupCards() {
       `<div class="cup-standings">${standings}</div>` +
       `<div class="cup-rounds">${rounds}</div>` +
       lockNote +
+      resumeNote +
       `<div class="cup-foot">` +
         `<span class="cup-reward">WINNER +${cup.reward.champion} STYLE</span>` +
         `<button type="button" class="btn btn-ghost btn-sm cup-start"${unlocked ? '' : ' disabled'}><span class="btn-copy"><strong>${actionLabel}</strong></span></button>` +
@@ -3698,6 +3836,14 @@ function refreshCupCards() {
           unlockAudio();
           if (audio) audio.click();
           startCupRound(cup.id, nextRound);
+        });
+      }
+      const resumeBtn = card.querySelector('.cup-resume');
+      if (resumeBtn) {
+        resumeBtn.addEventListener('click', () => {
+          unlockAudio();
+          if (audio) audio.click();
+          startCupRound(cup.id, resumable);
         });
       }
     }
@@ -3851,6 +3997,20 @@ function wireEvents() {
     applyTouchMode();
     toast(settings.touchLeft ? 'LEFT-HANDED CONTROLS' : 'RIGHT-HANDED CONTROLS', '', 1.1);
   });
+  bindClick(ui.setVibrate, () => {
+    settings.vibrate = !settings.vibrate;
+    saveSettings();
+    syncSettingsUI();
+    toast(settings.vibrate ? 'VIBRATIONS ON' : 'VIBRATIONS OFF', '', 1.0);
+  });
+  for (const [el, level] of [[ui.setSteerLow, 'low'], [ui.setSteerNormal, 'normal'], [ui.setSteerHigh, 'high']]) {
+    bindClick(el, () => {
+      settings.steerSensitivity = level;
+      saveSettings();
+      syncSettingsUI();
+      toast(`STEERING · ${level.toUpperCase()}`, '', 1.0);
+    });
+  }
   bindClick(ui.setHudSmall, () => setHudSize('small'));
   bindClick(ui.setHudNormal, () => setHudSize('normal'));
   bindClick(ui.setHudLarge, () => setHudSize('large'));
@@ -3923,6 +4083,8 @@ function wireEvents() {
   bindHoldButton(ui.touchGas, 'gas');
   bindHoldButton(ui.touchBrake, 'brake');
   bindHoldButton(ui.touchHandbrake, 'handbrake');
+  bindHoldButton(ui.btnLook, 'look', false);
+  bindClick(ui.touchReset, resetCarToTrack);
   bindSteerStrip();
 
   // First interaction anywhere wakes the audio context.
@@ -4095,6 +4257,8 @@ window.__apex = {
   get audio() { return audio; },
   get cupSave() { return cupSave; },
   get cupSession() { return cupSession; },
+  get cupResume() { return cupResume; },
+  get slipstreamStrength() { return slipstreamStrength; },
   get cups() { return CUPS; },
   get lapsTotal() { return lapsTotal; },
   get lapIndex() { return lapIndex; },

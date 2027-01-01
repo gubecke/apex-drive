@@ -39,6 +39,11 @@ export const RIVAL_DEFAULTS = {
   lookaheadSec: 0.55,
   lookaheadMinM: 10,
   lookaheadMaxM: 26,
+  // Line defence: when the player closes in behind on one side, shift toward
+  // that side to cover the line, then return to the base lane.
+  defendRangeM: 15,
+  defendShiftM: 1.5,
+  defendRate: 2.4,
 };
 
 export const ROAD_SURFACE_Y = 0.02;
@@ -387,6 +392,8 @@ export class RivalCar {
     this.group.rotation.order = 'YXZ';
     this.groundOffset = groundOffsetFor(this.spec);
     this.lateral = RIVAL_DEFAULTS.laneOffset;
+    this.baseLateral = this.lateral;
+    this._laneOffset = 0;
 
     // Keep the lights alive at sunset, and let the car cast a soft shadow.
     if (this.model.tailMat) this.model.tailMat.emissiveIntensity = 2.2;
@@ -440,6 +447,9 @@ export class RivalCar {
   /** Place the rival at a distance along the track from the start line. */
   reset(startMeters = this.motion.options.startOffsetMeters) {
     this.motion.reset(startMeters);
+    this.baseLateral = Number.isFinite(this.lateral) ? this.lateral : RIVAL_DEFAULTS.laneOffset;
+    this._laneOffset = 0;
+    this.lateral = this.baseLateral;
     this._wheelSpin = 0;
     this._pitch = 0;
     this._roll = 0;
@@ -465,6 +475,20 @@ export class RivalCar {
     this._lastPlayerMeters = playerMeters;
 
     this.motion.update(clampedDt, player);
+
+    // Line defence: the rival covers the side where a close player is behind.
+    let defendTarget = 0;
+    if (!this.motion.finished && playerMeters !== null && player && typeof player === 'object' && Number.isFinite(player.lateral)) {
+      const gap = this.motion.s - playerMeters; // positive: rival ahead
+      const D = this.motion.options;
+      if (gap > 0.5 && gap < D.defendRangeM) {
+        const close = 1 - clamp((gap - 0.5) / D.defendRangeM, 0, 1);
+        const desired = clamp(clamp(player.lateral, -4.4, 4.4) - this.baseLateral, -D.defendShiftM, D.defendShiftM);
+        defendTarget = desired * clamp(0.35 + close * 0.65, 0, 1);
+      }
+    }
+    this._laneOffset = damp(this._laneOffset, defendTarget, this.motion.options.defendRate, clampedDt);
+    this.lateral = clamp(this.baseLateral + this._laneOffset, -4.4, 4.4);
     if (playerMeters !== null) {
       this._gapMeters = this.motion.s - playerMeters;
     } else if (!this.motion.finished && this._gapMeters === null) {
