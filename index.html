@@ -108,6 +108,13 @@
               <span class="btn-copy"><small>CUP</small><strong id="cup-current-name">RIVIERA CUP</strong></span>
               <svg class="btn-arrow" viewBox="0 0 24 24" aria-hidden="true"><path d="m9 5 7 7-7 7" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg>
             </button>
+            <button id="btn-weekly" class="btn btn-ghost circuit-btn weekly-btn" type="button" aria-label="Weekly challenge">
+              <span class="circuit-ico" aria-hidden="true">
+                <svg viewBox="0 0 24 24"><path d="M12 3.2 14.6 8.5l5.8.8-4.2 4.1 1 5.8L12 16.4 6.8 19.2l1-5.8L3.6 9.3l5.8-.8L12 3.2Z" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linejoin="round"/></svg>
+              </span>
+              <span class="btn-copy"><small>WEEKLY CHALLENGE</small><strong id="weekly-current-name">—</strong></span>
+              <svg class="btn-arrow" viewBox="0 0 24 24" aria-hidden="true"><path d="m9 5 7 7-7 7" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+            </button>
           </div>
 
           <div class="menu-setup" id="menu-setup" role="group" aria-label="Race setup">
@@ -133,6 +140,15 @@
                 <button type="button" data-skill="easy">EASY</button>
                 <button type="button" data-skill="normal">NORMAL</button>
                 <button type="button" data-skill="hard">HARD</button>
+              </div>
+            </div>
+            <div class="setup-group">
+              <span class="setup-label">CONDITIONS</span>
+              <div class="segmented mini" id="set-conditions" role="group" aria-label="Weather and time">
+                <button type="button" data-cond="auto">AUTO</button>
+                <button type="button" data-cond="sunset">SUNSET</button>
+                <button type="button" data-cond="night">NIGHT</button>
+                <button type="button" data-cond="rain">RAIN</button>
               </div>
             </div>
           </div>
@@ -254,6 +270,10 @@
           </div>
 
           <div class="hud-right">
+            <div id="rear-radar" class="rear-radar glass is-hidden" aria-hidden="true">
+              <span class="rear-label">BEHIND</span>
+              <span class="rear-track"><span class="rear-dot is-hidden"></span><span class="rear-dot is-hidden"></span><span class="rear-dot is-hidden"></span></span>
+            </div>
             <div class="minimap glass" aria-label="Track map">
               <canvas id="minimap" width="420" height="280"></canvas>
               <span class="minimap-label" id="minimap-label">SUNSET CIRCUIT</span>
@@ -385,6 +405,21 @@
         <button id="touch-reset" class="touch-btn touch-reset-btn" type="button" aria-label="Back on track">
           <span>RESET</span>
         </button>
+        <div id="touch-layout-bar" class="touch-layout-bar is-hidden">
+          <div class="touch-layout-row">
+            <span class="touch-layout-title">MOVE CONTROLS</span>
+            <div class="segmented mini" role="group" aria-label="Control size">
+              <button type="button" data-touch-size="small">S</button>
+              <button type="button" data-touch-size="normal">M</button>
+              <button type="button" data-touch-size="large">L</button>
+            </div>
+          </div>
+          <p class="touch-layout-tip">Drag the steering pad, pedals or reset button. Pick a size above.</p>
+          <div class="touch-layout-actions">
+            <button id="touch-layout-reset" type="button" class="btn btn-ghost btn-sm"><span class="btn-copy"><strong>RESET</strong></span></button>
+            <button id="touch-layout-done" type="button" class="btn btn-primary btn-sm"><span class="btn-copy"><strong>DONE</strong></span></button>
+          </div>
+        </div>
       </div>
 
       <!-- Pause overlay -->
@@ -456,6 +491,10 @@
               <button class="switch" id="set-touch-left" type="button" role="switch" aria-checked="false" aria-label="Left-handed touch controls"><i></i></button>
             </div>
             <div class="setting-row">
+              <div><strong>Touch layout</strong><small>Move and resize the on-screen controls</small></div>
+              <button id="btn-touch-layout" class="btn btn-ghost btn-sm" type="button"><span class="btn-copy"><strong>EDIT</strong></span></button>
+            </div>
+            <div class="setting-row">
               <div><strong>Vibrations</strong><small>Touch mode: vibration on impacts and chimes</small></div>
               <button class="switch" id="set-vibrate" type="button" role="switch" aria-checked="true" aria-label="Vibrations"><i></i></button>
             </div>
@@ -466,6 +505,38 @@
                 <button id="set-steer-normal" type="button">NORMAL</button>
                 <button id="set-steer-high" type="button">HIGH</button>
               </div>
+            </div>
+            <div class="setting-row">
+              <div><strong>Racing line</strong><small>Coloured guide on track: green, amber, red in corners</small></div>
+              <button class="switch" id="set-racing-line" type="button" role="switch" aria-checked="false" aria-label="Racing line"><i></i></button>
+            </div>
+            <div class="setting-row">
+              <div><strong>Brake assist</strong><small>Auto-brakes before tight corners on any mode</small></div>
+              <button class="switch" id="set-brake-assist" type="button" role="switch" aria-checked="false" aria-label="Brake assist"><i></i></button>
+            </div>
+            <div class="setting-row">
+              <div><strong>Grip vibrations</strong><small>Off-road, kerbs and slides pulse the phone</small></div>
+              <button class="switch" id="set-grip-haptics" type="button" role="switch" aria-checked="true" aria-label="Grip vibrations"><i></i></button>
+            </div>
+            <div class="setting-row">
+              <div><strong>Vibration strength</strong><small>Low: subtle · High: stronger pulses</small></div>
+              <div class="segmented" role="group" aria-label="Vibration strength">
+                <button id="set-vib-low" type="button">LOW</button>
+                <button id="set-vib-normal" type="button">NORMAL</button>
+                <button id="set-vib-high" type="button">HIGH</button>
+              </div>
+            </div>
+            <div class="setting-row">
+              <div><strong>Frame rate limit</strong><small>Auto follows the screen · 30 saves battery</small></div>
+              <div class="segmented" role="group" aria-label="Frame rate limit">
+                <button id="set-fps-auto" type="button">AUTO</button>
+                <button id="set-fps-60" type="button">60</button>
+                <button id="set-fps-30" type="button">30</button>
+              </div>
+            </div>
+            <div class="setting-row">
+              <div><strong>Eco mode</strong><small>Lower render resolution to save battery and heat</small></div>
+              <button class="switch" id="set-eco" type="button" role="switch" aria-checked="false" aria-label="Eco mode"><i></i></button>
             </div>
             <div class="setting-row">
               <div><strong>Graphics</strong><small>Shadows and render resolution</small></div>
@@ -521,7 +592,30 @@
             </button>
           </div>
           <div id="cup-grid" class="cup-grid"></div>
-          <p class="circuit-hint">Each cup is a series of grid races against two rivals. 1st scores 10 points, 2nd scores 6, 3rd scores 3. Finish a cup to unlock the next one.</p>
+          <p class="circuit-hint">Each cup has four rounds mixing grid races, time attacks, pursuits and eliminations, with sunset, night and rain conditions. 1st scores 10 points, 2nd 6, 3rd 3. Finish a cup to unlock the next one.</p>
+        </div>
+      </section>
+
+      <!-- Weekly challenge overlay -->
+      <section id="weekly" class="overlay weekly-overlay is-hidden" aria-label="Weekly challenge">
+        <div class="modal glass weekly-modal">
+          <div class="modal-head">
+            <div>
+              <p class="kicker">LOCAL TIME BOARD · 5 BEST ATTEMPTS</p>
+              <h2 id="weekly-title">WEEKLY CHALLENGE</h2>
+            </div>
+            <button id="btn-weekly-close" class="icon-btn" type="button" aria-label="Close weekly challenge">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/></svg>
+            </button>
+          </div>
+          <div id="weekly-body" class="weekly-body"></div>
+          <div class="modal-actions">
+            <button id="weekly-start" class="btn btn-primary" type="button">
+              <span class="btn-copy"><strong>START WEEKLY CHALLENGE</strong></span>
+              <svg class="btn-arrow" viewBox="0 0 24 24" aria-hidden="true"><path d="m9 5 7 7-7 7" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+            </button>
+          </div>
+          <p class="modal-tip">One lap on this week's circuit, car and weather. Times are stored on this device only.</p>
         </div>
       </section>
 
@@ -584,6 +678,7 @@
                 <li><span class="pill-ico">BRAKE</span><b>Brake · Reverse</b></li>
                 <li><span class="pill-ico">DRIFT</span><b>Handbrake slide</b></li>
                 <li><span class="pill-ico">RESET</span><b>Back on track (+2 s penalty in Duel and Cup)</b></li>
+                <li><span class="pill-ico">EDIT</span><b>Pause › Touch layout: drag and resize controls</b></li>
                 <li><span class="pill-ico">◉</span><b>Look behind: hold the eye button, top right</b></li>
                 <li><span class="pill-ico">◎</span><b>Camera button, top right</b></li>
                 <li><span class="pill-ico">Ⅱ</span><b>Pause button, top right</b></li>

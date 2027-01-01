@@ -5061,3 +5061,298 @@ body.hud-large .hud-bottom {
     padding: 5px 0;
   }
 }
+
+/* ==========================================================================
+   Racing line, conditions, weekly challenge, rear radar, touch layout, eco
+   ========================================================================== */
+
+/* Menu links: allow the weekly challenge button to wrap on narrow screens */
+.menu-links {
+  flex-wrap: wrap;
+}
+
+.menu-links .circuit-btn {
+  flex: 1 1 0;
+}
+
+.weekly-btn .circuit-ico {
+  background: rgba(120, 200, 255, 0.16);
+  color: #9fdcff;
+}
+
+.weekly-btn:hover .circuit-ico {
+  background: rgba(120, 200, 255, 0.3);
+}
+
+.weekly-btn .btn-copy strong {
+  font-size: 0.7rem;
+  letter-spacing: 0.04em;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* Rear proximity radar (compact mirror dots) */
+.rear-radar {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  padding: 6px 8px;
+  border-radius: 12px;
+}
+
+.rear-radar.is-hidden {
+  display: none;
+}
+
+.rear-label {
+  color: var(--ink-dim);
+  font-size: 0.46rem;
+  font-weight: 800;
+  letter-spacing: 0.16em;
+}
+
+.rear-track {
+  position: relative;
+  width: 76px;
+  height: 24px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.06);
+  overflow: hidden;
+}
+
+.rear-dot {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: rgba(255, 255, 255, 0.78);
+  box-shadow: 0 0 6px rgba(255, 255, 255, 0.45);
+  transform: translate(-50%, -50%);
+}
+
+.rear-dot.is-hidden {
+  display: none;
+}
+
+.rear-dot.is-close {
+  background: #ff5a3c;
+  box-shadow: 0 0 10px rgba(255, 90, 60, 0.85);
+}
+
+/* Weekly challenge overlay */
+.weekly-modal {
+  width: min(520px, 100%);
+}
+
+.weekly-body {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 10px 0 14px;
+}
+
+.weekly-desc {
+  color: var(--ink);
+  font-size: 0.78rem;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  line-height: 1.4;
+}
+
+.weekly-target {
+  color: var(--ink-dim);
+  font-size: 0.68rem;
+  letter-spacing: 0.12em;
+}
+
+.weekly-target b {
+  margin-left: 6px;
+  color: #ffd27a;
+  font-size: 1rem;
+  letter-spacing: 0.04em;
+}
+
+.weekly-days {
+  color: var(--ink-faint);
+  font-size: 0.6rem;
+  letter-spacing: 0.14em;
+}
+
+.weekly-board {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.weekly-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 10px;
+  border: 1px solid transparent;
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.05);
+}
+
+.weekly-row em {
+  width: 26px;
+  color: var(--ink-dim);
+  font-size: 0.66rem;
+  font-style: normal;
+}
+
+.weekly-row b {
+  flex: 1;
+  font-variant-numeric: tabular-nums;
+}
+
+.weekly-row i {
+  color: var(--ink-faint);
+  font-size: 0.58rem;
+  font-style: normal;
+  letter-spacing: 0.1em;
+}
+
+.weekly-row.is-best {
+  border-color: rgba(255, 210, 122, 0.42);
+  background: rgba(255, 210, 122, 0.08);
+}
+
+.weekly-empty {
+  padding: 8px 0;
+  color: var(--ink-dim);
+  font-size: 0.68rem;
+  letter-spacing: 0.08em;
+}
+
+/* Touch controls: scale + drag offsets (set as CSS variables by JS) */
+.touch-steer-area {
+  transform: translate(var(--steer-dx, 0px), var(--steer-dy, 0px)) scale(var(--touch-scale, 1));
+  transform-origin: bottom left;
+}
+
+.touch-pedals {
+  transform: translate(var(--ped-dx, 0px), var(--ped-dy, 0px)) scale(var(--touch-scale, 1));
+  transform-origin: bottom right;
+}
+
+.touch-ui .touch-reset-btn {
+  transform: translate(var(--reset-dx, 0px), var(--reset-dy, 0px)) scale(var(--touch-scale, 1));
+  transform-origin: bottom right;
+}
+
+body.touch-left .touch-steer-area {
+  transform-origin: bottom right;
+}
+
+body.touch-left .touch-pedals,
+body.touch-left .touch-ui .touch-reset-btn {
+  transform-origin: bottom left;
+}
+
+/* Touch layout edit mode */
+body.touch-edit .touch-steer-area,
+body.touch-edit .touch-pedals,
+body.touch-edit .touch-ui .touch-reset-btn {
+  outline: 2px dashed rgba(255, 180, 100, 0.85);
+  outline-offset: 6px;
+  border-radius: 20px;
+  pointer-events: auto;
+  touch-action: none;
+  cursor: grab;
+}
+
+body.touch-edit .touch-steer-area *,
+body.touch-edit .touch-pedals *,
+body.touch-edit .touch-ui .touch-reset-btn * {
+  pointer-events: none;
+}
+
+.touch-layout-bar {
+  position: absolute;
+  top: calc(10px + var(--safe-top));
+  left: 50%;
+  z-index: 46;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  width: min(420px, calc(100% - 24px));
+  padding: 10px 12px;
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  border-radius: 16px;
+  background: rgba(12, 15, 26, 0.92);
+  box-shadow: 0 14px 34px rgba(0, 0, 0, 0.45);
+  pointer-events: auto;
+  transform: translateX(-50%);
+}
+
+.touch-layout-bar.is-hidden {
+  display: none;
+}
+
+.touch-layout-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.touch-layout-title {
+  color: var(--ink-dim);
+  font-size: 0.62rem;
+  font-weight: 800;
+  letter-spacing: 0.16em;
+}
+
+.touch-layout-tip {
+  color: var(--ink-faint);
+  font-size: 0.62rem;
+  line-height: 1.35;
+}
+
+.touch-layout-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.touch-layout-actions .btn {
+  min-height: 34px;
+  padding: 0 14px;
+}
+
+.touch-layout-bar .segmented button.is-active {
+  background: linear-gradient(160deg, rgba(255, 186, 105, 0.92), rgba(255, 108, 58, 0.86));
+  color: #1d0d06;
+}
+
+@media (max-height: 560px) and (orientation: landscape) {
+  .menu {
+    overflow-y: auto;
+    -webkit-overflow-scrolling: touch;
+  }
+
+  .touch-layout-bar {
+    width: min(360px, calc(100% - 20px));
+    padding: 8px 10px;
+    gap: 6px;
+  }
+
+  .touch-layout-tip {
+    display: none;
+  }
+
+  .rear-track {
+    width: 64px;
+  }
+
+  .weekly-body {
+    margin: 6px 0 10px;
+  }
+}
+

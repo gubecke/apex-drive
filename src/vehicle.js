@@ -317,8 +317,10 @@ export class Vehicle {
       bR = 0;
     }
 
-    // Tyre grip (Rapier friction-slip unit). Lower on grass and when sliding the rear.
-    const gripMul = offRoad ? spec.offRoadGrip : 1;
+    // Tyre grip (Rapier friction-slip unit). Lower on grass, in rain/night
+    // and when sliding the rear.
+    const surfaceGrip = clamp(Number.isFinite(env.grip) ? env.grip : 1, 0.5, 1.15);
+    const gripMul = (offRoad ? spec.offRoadGrip : 1) * surfaceGrip;
     const gripF = spec.gripFront * gripMul;
     let gripR = spec.gripRear * gripMul;
     if (handbrake) {

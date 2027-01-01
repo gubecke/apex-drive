@@ -1,7 +1,9 @@
 // Championship cups for APEX DRIVE.
 //
-// Each cup is a short series of grid races (the player against two AI rivals)
-// on different circuits. Points go to the first three finishers (10 / 6 / 3).
+// Each cup is a short series of rounds on different circuits: grid races,
+// elimination races, pursuits (rivals start ahead) and one-lap time attacks,
+// each with its own light/weather condition. Points go to the first three
+// finishers (10 / 6 / 3); a time attack scores by its target time.
 // After the last round the driver with the most points wins the cup and takes
 // the style reward. Cups unlock in order: finish a cup to open the next one.
 //
@@ -9,6 +11,18 @@
 
 export const CUP_POINTS = [10, 6, 3];
 export const AI_NAMES = ['BANDIT', 'VORTEX'];
+export const ROUND_TYPES = { race: 'RACE', timeAttack: 'TIME ATTACK', pursuit: 'PURSUIT', elimination: 'ELIMINATION' };
+export const CONDITION_LABELS = { sunset: 'SUNSET', night: 'NIGHT', rain: 'RAIN' };
+
+export function roundTypeOf(round) {
+  const t = round && round.type;
+  return t && ROUND_TYPES[t] ? t : 'race';
+}
+
+export function roundConditionOf(round) {
+  const c = round && round.condition;
+  return c && CONDITION_LABELS[c] ? c : 'sunset';
+}
 
 export const CUPS = [
   {
@@ -20,10 +34,10 @@ export const CUPS = [
     skill: 'easy',
     reward: { champion: 2500, podium: 1200, finish: 500 },
     rounds: [
-      { circuit: 'corsa', laps: 1 },
-      { circuit: 'eastcape', laps: 1 },
-      { circuit: 'borgo', laps: 1 },
-      { circuit: 'marina', laps: 2 },
+      { circuit: 'corsa', laps: 1, type: 'race', condition: 'sunset' },
+      { circuit: 'eastcape', laps: 1, type: 'timeAttack', condition: 'sunset' },
+      { circuit: 'borgo', laps: 1, type: 'race', condition: 'rain' },
+      { circuit: 'marina', laps: 2, type: 'pursuit', condition: 'night' },
     ],
   },
   {
@@ -35,10 +49,10 @@ export const CUPS = [
     skill: 'normal',
     reward: { champion: 4000, podium: 2000, finish: 800 },
     rounds: [
-      { circuit: 'sunset', laps: 1 },
-      { circuit: 'beacon', laps: 1 },
-      { circuit: 'harbor', laps: 2 },
-      { circuit: 'cliffs', laps: 2 },
+      { circuit: 'sunset', laps: 1, type: 'race', condition: 'sunset' },
+      { circuit: 'beacon', laps: 1, type: 'timeAttack', condition: 'rain' },
+      { circuit: 'harbor', laps: 2, type: 'elimination', condition: 'night' },
+      { circuit: 'cliffs', laps: 2, type: 'pursuit', condition: 'sunset' },
     ],
   },
   {
@@ -50,10 +64,10 @@ export const CUPS = [
     skill: 'hard',
     reward: { champion: 6000, podium: 3000, finish: 1200 },
     rounds: [
-      { circuit: 'oldtown', laps: 1 },
-      { circuit: 'reverse', laps: 2 },
-      { circuit: 'quattro', laps: 2 },
-      { circuit: 'gp', laps: 2 },
+      { circuit: 'oldtown', laps: 1, type: 'elimination', condition: 'sunset' },
+      { circuit: 'reverse', laps: 2, type: 'pursuit', condition: 'night' },
+      { circuit: 'quattro', laps: 2, type: 'timeAttack', condition: 'rain' },
+      { circuit: 'gp', laps: 2, type: 'race', condition: 'sunset' },
     ],
   },
 ];

@@ -1,5 +1,96 @@
 import { clamp, damp, smoothstep } from './utils.js';
 
+// Per-car engine characters. Each profile shapes the same three oscillators
+// and noise layer (waves, harmonic ratios, detune, gain mix, filter and
+// exhaust noise) so every car in the garage and every rival has its own voice.
+const ENGINE_TONES = {
+  // FALCON GT: smooth flat-six tourer, balanced mix with a soft top end.
+  falcon: {
+    fireMult: 3,
+    waves: ['sawtooth', 'square', 'sawtooth'],
+    ratios: [1, 0.5, 2.005],
+    detune: [0, 0, 7],
+    sawGain: [0.42, 0.2],
+    subGain: [0.25, -0.08],
+    highGain: [0.075, 0.15],
+    noise: [0.045, 0.08, 0.04],
+    noiseFreq: [95, 1.9],
+    cutoff: [270, 1450, 1650, 280, 0],
+    q: 1.05,
+  },
+  // VORTEX RX: rally turbo four, buzzy and bright with strong intake noise.
+  vortex: {
+    fireMult: 2,
+    waves: ['sawtooth', 'triangle', 'square'],
+    ratios: [1, 0.5, 2.5],
+    detune: [0, 4, -5],
+    sawGain: [0.34, 0.16],
+    subGain: [0.3, -0.06],
+    highGain: [0.11, 0.17],
+    noise: [0.065, 0.11, 0.055],
+    noiseFreq: [120, 2.4],
+    cutoff: [330, 1550, 1500, 340, 140],
+    q: 1.35,
+  },
+  // BANDIT V8: heavy burble, dark filter, loud low exhaust rasp.
+  bandit: {
+    fireMult: 4,
+    waves: ['sawtooth', 'square', 'sawtooth'],
+    ratios: [1, 0.5, 2.005],
+    detune: [0, 0, 5],
+    sawGain: [0.4, 0.18],
+    subGain: [0.42, -0.12],
+    highGain: [0.035, 0.07],
+    noise: [0.075, 0.09, 0.035],
+    noiseFreq: [70, 1.45],
+    cutoff: [215, 1080, 1180, 220, -60],
+    q: 1.5,
+  },
+  // VIPERA SV: V10 wail, high harmonics forward with a little sub.
+  vipera: {
+    fireMult: 5,
+    waves: ['sawtooth', 'square', 'sawtooth'],
+    ratios: [1, 0.5, 2.005],
+    detune: [0, 0, 9],
+    sawGain: [0.46, 0.2],
+    subGain: [0.2, -0.06],
+    highGain: [0.14, 0.24],
+    noise: [0.03, 0.06, 0.03],
+    noiseFreq: [105, 2.1],
+    cutoff: [360, 1850, 2000, 360, 420],
+    q: 1.25,
+  },
+  // CALLA 500: classic twin, light rasp and a round, quiet top end.
+  calla: {
+    fireMult: 2,
+    waves: ['sawtooth', 'square', 'triangle'],
+    ratios: [1, 0.5, 2.0],
+    detune: [0, 0, 11],
+    sawGain: [0.38, 0.16],
+    subGain: [0.26, -0.05],
+    highGain: [0.06, 0.09],
+    noise: [0.062, 0.095, 0.05],
+    noiseFreq: [85, 1.65],
+    cutoff: [240, 1180, 1260, 250, -20],
+    q: 1.15,
+  },
+};
+const DEFAULT_TONE = ENGINE_TONES.falcon;
+
+function toneForSpec(spec) {
+  if (!spec) return DEFAULT_TONE;
+  return ENGINE_TONES[spec.id] || ENGINE_TONES[spec.kind] || DEFAULT_TONE;
+}
+
+// Echo room shapes: delay time, feedback, cutoff and wet trim per place.
+const ECHO_SHAPES = {
+  coast: { delay: 0.085, feedback: 0.16, cutoff: 1450, wet: 0.85 },
+  open: { delay: 0.09, feedback: 0.16, cutoff: 1400, wet: 0.8 },
+  town: { delay: 0.125, feedback: 0.32, cutoff: 1750, wet: 1.0 },
+  harbor: { delay: 0.19, feedback: 0.34, cutoff: 1300, wet: 1.0 },
+  tunnel: { delay: 0.16, feedback: 0.42, cutoff: 1900, wet: 1.15 },
+};
+
 /**
  * Fully synthesised car audio. No audio files: a handful of oscillators and
  * filtered noise channels cover engine, tyres, wind, off-road rumble and
@@ -21,6 +112,9 @@ export class RaceAudio {
     this.rumbleNodes = null;
     this.rumbleNoise = null;
     this.rumbleGain = null;
+    this.echoNodes = null;
+    this._environment = { echo: 0, kind: 'coast' };
+    this._toneId = null;
     // Ambient coast soundscape (sea, wind, gulls)
     this.ambientNodes = null;
     this.ambientVolume = 1;
@@ -71,6 +165,7 @@ export class RaceAudio {
       this._buildRival();
       this._buildSlipstream();
       this._buildRumble();
+      this._buildEcho();
       this._buildAmbience();
       this.started = true;
     } catch (err) {
@@ -468,6 +563,69 @@ export class RaceAudio {
     this._cues = cues || null;
   }
 
+  /**
+   * Location echo for the engine and nearby rivals. Accepts { echo: 0..1, kind }
+   * or a bare number. `kind` picks the room shape (coast, open, town, harbor,
+   * tunnel). Safe to call before init: the values are stored and applied when
+   * the audio graph is built.
+   */
+  setEnvironment(env) {
+    if (typeof env === 'number') {
+      this._environment = { echo: clamp(Number(env) || 0, 0, 1), kind: this._environment.kind };
+    } else if (env && typeof env === 'object') {
+      const echo = clamp(Number(env.echo) || 0, 0, 1);
+      const kind = typeof env.kind === 'string' && env.kind ? env.kind : this._environment.kind;
+      this._environment = { echo, kind };
+    } else {
+      this._environment = { echo: 0, kind: this._environment.kind };
+    }
+    this._applyEchoShape(0.25);
+  }
+
+  // Echo network: the dry engine and rival signals already go to master; this
+  // mono send adds a filtered feedback delay under them.
+  _buildEcho() {
+    const ctx = this.ctx;
+    const input = ctx.createGain();
+    input.gain.value = 1;
+    const delay = ctx.createDelay(1);
+    delay.delayTime.value = 0.12;
+    const damp = ctx.createBiquadFilter();
+    damp.type = 'lowpass';
+    damp.frequency.value = 1500;
+    damp.Q.value = 0.5;
+    const feedback = ctx.createGain();
+    feedback.gain.value = 0.28;
+    const wet = ctx.createGain();
+    wet.gain.value = 0;
+    input.connect(delay);
+    delay.connect(damp);
+    damp.connect(feedback);
+    feedback.connect(delay);
+    damp.connect(wet);
+    wet.connect(this.master);
+    if (this.engineNodes) this.engineNodes.out.connect(input);
+    if (this.rivalNodes) this.rivalNodes.gain.connect(input);
+    this.echoNodes = { input, delay, damp, feedback, wet };
+    this._applyEchoShape(0.05);
+  }
+
+  _applyEchoShape(smooth = 0.2) {
+    if (!this.echoNodes || !this.ctx) return;
+    const shape = ECHO_SHAPES[this._environment.kind] || ECHO_SHAPES.coast;
+    const now = this.ctx.currentTime;
+    const e = this.echoNodes;
+    e.delay.delayTime.setTargetAtTime(shape.delay, now, smooth);
+    e.feedback.gain.setTargetAtTime(shape.feedback, now, smooth);
+    e.damp.frequency.setTargetAtTime(shape.cutoff, now, smooth);
+  }
+
+  _echoWetTarget(active) {
+    if (!active) return 0;
+    const shape = ECHO_SHAPES[this._environment.kind] || ECHO_SHAPES.coast;
+    return clamp(Number(this._environment.echo) || 0, 0, 1) * shape.wet * 0.38;
+  }
+
   _buildRumble() {
     const ctx = this.ctx;
     const src = ctx.createBufferSource();
@@ -530,35 +688,50 @@ export class RaceAudio {
       this.rumbleNodes.gain.gain.setTargetAtTime(0, now, 0.08);
       if (this.rivalNodes) this.rivalNodes.gain.gain.setTargetAtTime(0, now, 0.1);
       if (this.slipNodes) this.slipNodes.gain.gain.setTargetAtTime(0, now, 0.1);
+      if (this.echoNodes) this.echoNodes.wet.gain.setTargetAtTime(0, now, 0.15);
       return;
     }
 
+    // Echo: lively in races, silent in the menu and when the page is hidden.
+    if (this.echoNodes) {
+      const echoOn = !hidden && state !== 'menu' && state !== 'paused' && state !== 'loading';
+      this.echoNodes.wet.gain.setTargetAtTime(this._echoWetTarget(echoOn), now, 0.25);
+    }
+
     const spec = v.spec;
-    // Firing pulses per engine cycle: V8 burble, flat-six smooth, V10 wail, classic four rasp.
-    const fireMult = spec.id === 'bandit' ? 4 : spec.id === 'falcon' ? 3 : spec.id === 'vipera' ? 5 : spec.id === 'calla' ? 2 : 2;
-    const isSuper = spec.id === 'vipera';
-    const isClassic = spec.id === 'calla';
+    const tone = toneForSpec(spec);
+    // Switch oscillator waves and detune only when the car changes.
+    if (this._toneId !== spec.id) {
+      this._toneId = spec.id;
+      eng.saw.osc.type = tone.waves[0];
+      eng.sub.osc.type = tone.waves[1];
+      eng.high.osc.type = tone.waves[2];
+      eng.saw.osc.detune.value = tone.detune[0];
+      eng.sub.osc.detune.value = tone.detune[1];
+      eng.high.osc.detune.value = tone.detune[2];
+      eng.filter.Q.setTargetAtTime(tone.q, now, 0.08);
+    }
     const rpm = Math.max(spec.idle, v.rpm);
-    const firing = (rpm / 60) * fireMult;
+    const firing = (rpm / 60) * tone.fireMult;
     const rpmNorm = clamp((rpm - spec.idle) / (spec.redline - spec.idle), 0, 1);
     const throttle = v.throttle;
     const speedNorm = clamp(v.planarSpeed / 68, 0, 1);
 
-    // Engine pitch + timbre
-    eng.saw.osc.frequency.setTargetAtTime(firing, now, 0.025);
-    eng.sub.osc.frequency.setTargetAtTime(firing * 0.5, now, 0.025);
-    eng.high.osc.frequency.setTargetAtTime(firing * 2.005, now, 0.025);
-    eng.noiseBand.frequency.setTargetAtTime(90 + firing * 1.8, now, 0.04);
-    const cutoff = 280 + throttle * 1500 + rpmNorm * (isSuper ? 1950 : 1700) + speedNorm * 300 + (isSuper ? 420 : 0);
+    // Engine pitch + timbre (per-car harmonic ratios, filter and gain mix).
+    eng.saw.osc.frequency.setTargetAtTime(firing * tone.ratios[0], now, 0.025);
+    eng.sub.osc.frequency.setTargetAtTime(firing * tone.ratios[1], now, 0.025);
+    eng.high.osc.frequency.setTargetAtTime(firing * tone.ratios[2], now, 0.025);
+    eng.noiseBand.frequency.setTargetAtTime(tone.noiseFreq[0] + firing * tone.noiseFreq[1], now, 0.04);
+    const cutoff = tone.cutoff[0] + throttle * tone.cutoff[1] + rpmNorm * tone.cutoff[2] + speedNorm * tone.cutoff[3] + tone.cutoff[4];
     eng.filter.frequency.setTargetAtTime(cutoff, now, 0.03);
     const load = state === 'menu' ? 0.32 : 1;
     const shiftCut = v.shiftTimer > 0 ? 0.55 : 1;
     const engineVol = (0.11 + throttle * 0.2 + rpmNorm * 0.13) * load * shiftCut;
     eng.out.gain.setTargetAtTime(state === 'finished' ? engineVol * 0.6 : engineVol, now, 0.04);
-    eng.saw.gain.gain.setTargetAtTime(0.45 + throttle * 0.2, now, 0.05);
-    eng.sub.gain.gain.setTargetAtTime(0.28 - rpmNorm * 0.1, now, 0.05);
-    eng.high.gain.gain.setTargetAtTime((isSuper ? 0.12 : isClassic ? 0.07 : 0.08) + rpmNorm * (isSuper ? 0.22 : isClassic ? 0.11 : 0.14), now, 0.05);
-    eng.noiseGain.gain.setTargetAtTime((isClassic ? 0.055 : 0.04) + throttle * 0.08 + rpmNorm * 0.04, now, 0.04);
+    eng.saw.gain.gain.setTargetAtTime(tone.sawGain[0] + throttle * tone.sawGain[1], now, 0.05);
+    eng.sub.gain.gain.setTargetAtTime(Math.max(0.04, tone.subGain[0] + rpmNorm * tone.subGain[1]), now, 0.05);
+    eng.high.gain.gain.setTargetAtTime(tone.highGain[0] + rpmNorm * tone.highGain[1], now, 0.05);
+    eng.noiseGain.gain.setTargetAtTime(tone.noise[0] + throttle * tone.noise[1] + rpmNorm * tone.noise[2], now, 0.04);
 
     // Tyres: squeal on lateral slides, handbrake and burnouts.
     const lat = Math.abs(v.lateralSpeed);

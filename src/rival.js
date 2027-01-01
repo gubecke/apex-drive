@@ -128,6 +128,16 @@ export function createLapTracker(track) {
     }
   }
 
+  // Restore a continuous lap coordinate saved in a race snapshot.
+  function restore(coord) {
+    if (!length || !Number.isFinite(coord)) return;
+    const wrapped = ((coord % length) + length) % length;
+    internal.coord = coord;
+    internal.lastRel = wrapped > length / 2 ? wrapped - length : wrapped;
+    internal.primed = true;
+    internal.lap = Math.floor(Math.max(0, coord - internal.origin) / length);
+  }
+
   function update(x, z) {
     if (!length || !Number.isFinite(x) || !Number.isFinite(z)) return internal.coord;
     const near = track.nearest(x, z);
@@ -150,6 +160,7 @@ export function createLapTracker(track) {
 
   return {
     reset,
+    restore,
     update,
     get meters() {
       return internal.coord;
