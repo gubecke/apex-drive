@@ -17,6 +17,7 @@ export const CUPS = [
     tag: 'STARTER TOUR',
     blurb: 'Four short, friendly races around the coast. The best place to learn the island.',
     accent: '#3fc8e0',
+    skill: 'easy',
     reward: { champion: 2500, podium: 1200, finish: 500 },
     rounds: [
       { circuit: 'corsa', laps: 1 },
@@ -31,6 +32,7 @@ export const CUPS = [
     tag: 'PRO TOUR',
     blurb: 'Long sweepers, hairpins and cliff roads. Brake early and keep the car clean.',
     accent: '#f0b13a',
+    skill: 'normal',
     reward: { champion: 4000, podium: 2000, finish: 800 },
     rounds: [
       { circuit: 'sunset', laps: 1 },
@@ -45,6 +47,7 @@ export const CUPS = [
     tag: 'CHAMPION TOUR',
     blurb: 'The hardest layouts on the island, back to back. Only the champion takes the trophy.',
     accent: '#ff7a3d',
+    skill: 'hard',
     reward: { champion: 6000, podium: 3000, finish: 1200 },
     rounds: [
       { circuit: 'oldtown', laps: 1 },
@@ -62,6 +65,12 @@ export function getCup(id) {
 export function getCupIndex(id) {
   const i = CUPS.findIndex((c) => c.id === id);
   return i < 0 ? 0 : i;
+}
+
+/** Rival skill of a cup: 'easy', 'normal' or 'hard'. */
+export function cupSkill(cupOrId) {
+  const cup = typeof cupOrId === 'string' ? getCup(cupOrId) : cupOrId;
+  return cup && ['easy', 'normal', 'hard'].includes(cup.skill) ? cup.skill : 'normal';
 }
 
 /** Points for a finishing position (1-based). Positions past third score nothing. */

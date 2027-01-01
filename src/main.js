@@ -24,7 +24,7 @@ import { IslandGoals } from './goals.js';
 import { RivalCar, createLapTracker } from './rival.js';
 import { ProgressStore, PREMIUM_PAINTS, UPGRADES, applyUpgrades } from './progression.js';
 import { CIRCUITS, DEFAULT_CIRCUIT_ID, getCircuit, getCircuitRuntime, targetsFor, goalLayoutFor, circuitOutline } from './circuits.js';
-import { CUPS, getCup, getCupIndex, getCupEntry, cupProgress, isCupUnlocked, nextRoundIndex, recordCupRound, normalizeCupSave, AI_NAMES } from './cups.js';
+import { CUPS, getCup, getCupIndex, getCupEntry, cupProgress, cupSkill, isCupUnlocked, nextRoundIndex, recordCupRound, normalizeCupSave, AI_NAMES } from './cups.js';
 import { TrafficSystem } from './traffic.js';
 import { FreeTasks, taskLayoutFor } from './tasks.js';
 import { clamp, damp, formatTime, smoothstep } from './utils.js';
@@ -45,13 +45,24 @@ const RIVAL_ROSTER = [
   { specId: 'vortex', paint: 0x17a7be, name: 'VORTEX' },
   { specId: 'vipera', paint: 0x8f1420, name: 'VIPERA' },
 ];
-const RIVAL_GRID_SLOTS = [
+// Grid boxes in finishing order (s = metres from the start line, lateral
+// positive = left). The player takes the box of their grid position.
+const GRID_SLOTS = [
+  { s: -9, lateral: 2.2 },
   { s: -9, lateral: -2.2 },
   { s: -15.5, lateral: 2.2 },
   { s: -15.5, lateral: -2.2 },
 ];
 const RIVAL_DIFFICULTY = { easy: 0.93, normal: 1.0, hard: 1.055 };
 const RIVAL_SPREAD = [1.0, 0.965, 0.93];
+// Contact with a rival: circle distance in metres, then a short cooldown so a
+// single hit is not counted on every physics step.
+const RIVAL_CONTACT_RADIUS = 2.3;
+const RIVAL_CONTACT_COOLDOWN = 0.45;
+// Slipstream: behind a rival, lined up and above ~54 km/h the car gets a push.
+const SLIPSTREAM_RANGE_M = 22;
+const SLIPSTREAM_LANE_M = 6.5;
+const SLIPSTREAM_ACCEL = 3.2;
 
 const DEFAULT_KEYS = {
   throttle: 'KeyW',
@@ -126,6 +137,7 @@ const defaultSettings = {
   shake: true,
   touch: isTouchDevice,
   autoGas: isTouchDevice,
+  touchLeft: false,
   quality: isHandheld ? 'low' : 'high',
   car: 0,
   paints: {},
@@ -152,6 +164,7 @@ settings.camera = clamp(Number(settings.camera) || 0, 0, CAMS.length - 1);
 settings.quality = settings.quality === 'low' ? 'low' : 'high';
 settings.touch = !!settings.touch;
 settings.autoGas = settings.autoGas !== false;
+settings.touchLeft = !!settings.touchLeft;
 settings.music = settings.music !== false;
 settings.laps = [1, 3, 5].includes(Number(settings.laps)) ? Number(settings.laps) : 1;
 settings.rivals = [1, 2, 3].includes(Number(settings.rivals)) ? Number(settings.rivals) : 2;
@@ -288,6 +301,9 @@ let resultsTimer = 0;
 let pendingResults = null;
 let finishTimerFx = 0;
 let duelGapMeters = 0;
+let lastGridPos = 0;
+let slipstreamActive = false;
+let rivalContactCooldown = [0, 0, 0];
 
 const drift = { active: false, pending: 0, mult: 1, time: 0, grace: 0, offRoad: 0 };
 
@@ -369,6 +385,7 @@ function cacheUI() {
     duelChip: $('duel-chip'),
     duelPos: $('duel-pos'),
     duelGap: $('duel-gap'),
+    slipChip: $('slip-chip'),
     freeGoals: $('free-goals'),
     fgCoins: $('fg-coins'),
     fgZones: $('fg-zones'),
@@ -416,6 +433,7 @@ function cacheUI() {
     setQHigh: $('set-quality-high'),
     setQLow: $('set-quality-low'),
     btnAgain: $('btn-again'),
+    btnResultsRetry: $('btn-results-retry'),
     btnResultsFree: $('btn-results-free'),
     btnResultsMenu: $('btn-results-menu'),
     resultsMedal: $('results-medal'),
@@ -453,6 +471,7 @@ function cacheUI() {
     setRadioNext: $('set-radio-next'),
     radioName: $('radio-name'),
     setAutoGas: $('set-autogas'),
+    setTouchLeft: $('set-touch-left'),
     setHudSmall: $('set-hud-small'),
     setHudNormal: $('set-hud-normal'),
     setHudLarge: $('set-hud-large'),
@@ -469,6 +488,7 @@ function cacheUI() {
     rowBestLap: $('row-bestlap'),
     resultsBestLap: $('results-bestlap'),
     resultsSectors: $('results-sectors'),
+    resultsStandings: $('results-standings'),
     btnAgainLabel: $('btn-again-label'),
     // Free roam task counters
     fgDeliv: $('fg-deliv'),
@@ -1350,6 +1370,7 @@ function setQuality(quality) {
 
 function applyTouchMode() {
   document.body.classList.toggle('touch-mode', settings.touch);
+  document.body.classList.toggle('touch-left', settings.touchLeft);
   const showTouch = settings.touch && (state === 'countdown' || state === 'playing');
   ui.touchUi.classList.toggle('is-hidden', !showTouch);
   updateRotateHint();
@@ -1384,6 +1405,7 @@ function syncSettingsUI() {
   if (ui.setMusicVol) ui.setMusicVol.value = String(Math.round(settings.musicVolume * 100));
   if (ui.setAmbient) ui.setAmbient.setAttribute('aria-checked', settings.ambient ? 'true' : 'false');
   if (ui.setAutoGas) ui.setAutoGas.setAttribute('aria-checked', settings.autoGas ? 'true' : 'false');
+  if (ui.setTouchLeft) ui.setTouchLeft.setAttribute('aria-checked', settings.touchLeft ? 'true' : 'false');
   if (ui.radioName) {
     let name = ['SUNSET FM', 'NIGHT DRIVE', 'COAST RADIO'][settings.musicTrack] || 'SUNSET FM';
     try { if (music && music.trackName) name = music.trackName; } catch (err) { /* ignore */ }
@@ -1702,8 +1724,12 @@ function resetRaceState() {
   runNewBest = false;
   rivalFinishOrder = [];
   rivalFinishedFlags = [];
+  lastGridPos = 0;
+  slipstreamActive = false;
+  rivalContactCooldown = [0, 0, 0];
   resultsPrimary = 'again';
   hide(ui.splitDelta);
+  hide(ui.slipChip);
   resetDriftState();
   resetControls();
   if (perfMonitor) perfMonitor.reset();
@@ -1745,8 +1771,10 @@ function enterMenu() {
   if (traffic) traffic.setVisible(false);
   releaseWakeLock();
   hide(ui.duelChip);
+  hide(ui.slipChip);
   hide(ui.freeGoals);
   hide(ui.splitDelta);
+  slipstreamActive = false;
   menuOrbit = 0;
   camInit = false;
   applyTouchMode();
@@ -1790,7 +1818,15 @@ function startRace(newMode) {
   ui.freeGoals.classList.toggle('is-hidden', mode !== 'free');
 
   resetRaceState();
-  const pose = track.getStartPose();
+  let cupInfoRound = null;
+  if (mode === 'cup' && cupSession) {
+    cupInfoRound = cupRoundOf(cupSession.cupId, cupSession.roundIndex);
+    cupSession = { cupId: cupInfoRound.cup.id, roundIndex: cupInfoRound.roundIndex };
+  }
+  // Cup rounds start the player further back: pole in round 1, then P2, then P3.
+  const playerSlotIndex = mode === 'cup' && cupInfoRound ? clamp(cupInfoRound.roundIndex, 0, 2) : 0;
+  const playerSlot = GRID_SLOTS[playerSlotIndex];
+  const pose = grid ? track.poseFromStart(playerSlot.s, playerSlot.lateral) : track.getStartPose();
   car.placeAt(pose.x, pose.z, pose.yaw);
   fx.clear();
   env.resetCones();
@@ -1800,10 +1836,8 @@ function startRace(newMode) {
   lastFrame = performance.now();
 
   // Race length
-  if (mode === 'cup' && cupSession) {
-    const info = cupRoundOf(cupSession.cupId, cupSession.roundIndex);
-    cupSession = { cupId: info.cup.id, roundIndex: info.roundIndex };
-    lapsTotal = clamp(Math.floor(Number(info.round.laps) || 1), 1, 6);
+  if (mode === 'cup' && cupInfoRound) {
+    lapsTotal = clamp(Math.floor(Number(cupInfoRound.round.laps) || 1), 1, 6);
   } else if (mode === 'timeAttack') {
     lapsTotal = settings.laps;
   } else if (mode === 'duel') {
@@ -1826,16 +1860,19 @@ function startRace(newMode) {
     if (mode === 'free') traffic.reset(-9);
   }
 
-  // Rival grid: 1-3 cars in Duel, always 2 in a cup round.
+  // Rival grid: 1-3 cars in Duel, always 2 in a cup round. Each cup has its
+  // own rival skill; Duel uses the skill chosen in the menu.
   const count = activeRivalCount();
-  const diff = RIVAL_DIFFICULTY[settings.rivalDifficulty] ?? 1;
+  const skill = mode === 'cup' && cupInfoRound ? cupSkill(cupInfoRound.cup) : settings.rivalDifficulty;
+  const diff = RIVAL_DIFFICULTY[skill] ?? 1;
   const baseCruise = circuitRuntime.rival.cruiseKmh;
+  const rivalSlots = GRID_SLOTS.filter((_, idx) => idx !== playerSlotIndex);
   rivals.forEach((r, i) => {
     const on = i < count;
     r.setVisible(on);
     r.setQuality(settings.quality);
     if (!on) return;
-    const slot = RIVAL_GRID_SLOTS[i] || RIVAL_GRID_SLOTS[RIVAL_GRID_SLOTS.length - 1];
+    const slot = rivalSlots[i] || rivalSlots[rivalSlots.length - 1];
     r.motion.options.cruiseKmh = Math.round(baseCruise * diff * RIVAL_SPREAD[i] * 10) / 10;
     r.motion.options.laps = lapsTotal || 1;
     r.motion.options.startOffsetMeters = slot.s;
@@ -1957,7 +1994,9 @@ function endRaceCleanup() {
   hide(ui.countdown);
   hide(ui.wrongWay);
   hide(ui.duelChip);
+  hide(ui.slipChip);
   hide(ui.splitDelta);
+  slipstreamActive = false;
   wrongWayTimer = 0;
   wrongWayVisible = false;
   keys.clear();
@@ -2298,6 +2337,30 @@ function showResults() {
   const medalClass = r.medal === 'gold' ? 'medal' : `medal ${r.medal}`;
   ui.resultsMedal.className = grid ? 'medal is-hidden' : medalClass;
   if (!grid) setText(ui.medalLabel, r.medal === 'finisher' ? 'FINISHER' : r.medal.toUpperCase());
+  if (ui.resultsStandings) {
+    const showStandings = !!(grid && cup);
+    ui.resultsStandings.classList.toggle('is-hidden', !showStandings);
+    if (showStandings) {
+      const cupDef = getCup(cup.cupId);
+      const rows = cup.standings
+        .map((s, i) => `<span class="results-standing${s.player ? ' is-you' : ''}"><em>${i + 1}</em><b>${s.name}</b><i>${s.points} PTS</i></span>`)
+        .join('');
+      let nextLine = '';
+      if (cup.complete) {
+        nextLine = `<p class="results-next">CUP COMPLETE · ${cup.champion ? 'CHAMPION' : `${ordinal(cup.rank)} OVERALL`}${cup.reward > 0 ? ` · +${cup.reward} STYLE` : ''}</p>`;
+      } else {
+        const idx = cup.nextRound >= 0 ? cup.nextRound : 0;
+        const rd = cupDef.rounds[idx];
+        const nextCircuit = getCircuit(rd.circuit);
+        nextLine = `<p class="results-next">NEXT · R${idx + 1}/${cup.rounds} ${nextCircuit.name} · ${rd.laps} LAP${rd.laps > 1 ? 'S' : ''} · SKILL ${cupSkill(cupDef).toUpperCase()}</p>`;
+      }
+      ui.resultsStandings.innerHTML = `<div class="results-standing-rows">${rows}</div>${nextLine}`;
+    } else {
+      ui.resultsStandings.innerHTML = '';
+    }
+  }
+  if (ui.btnResultsRetry) ui.btnResultsRetry.classList.toggle('is-hidden', !(grid && cup && !cup.complete));
+  if (ui.btnResultsFree) ui.btnResultsFree.classList.toggle('is-hidden', !!(grid && cup && !cup.complete));
   if (grid && cup) {
     if (cup.complete) {
       resultsPrimary = 'cupStandings';
@@ -2461,11 +2524,20 @@ function updateRaceStep(dt, near, postVel) {
     }
   }
 
-  // Grid rivals: follow the circuit and record when each one finishes.
+  // Grid rivals: follow the circuit, record when each one finishes, resolve
+  // contacts with the player and give a slipstream behind a rival.
+  slipstreamActive = false;
   if ((mode === 'duel' || mode === 'cup') && lapTracker) {
     lapTracker.update(pos.x, pos.z);
     const count = activeRivalCount();
     const playerMeters = lapTracker.meters;
+    const pv = car.vehicle;
+    const pYaw = pv.getYaw();
+    const fwdX = Math.sin(pYaw);
+    const fwdZ = Math.cos(pYaw);
+    const pVel = car.body.linvel();
+    const mass = car.spec.mass || 1200;
+    let slip = 0;
     for (let i = 0; i < count; i++) {
       const r = rivals[i];
       if (!r) continue;
@@ -2473,6 +2545,52 @@ function updateRaceStep(dt, near, postVel) {
       if (r.finished && !rivalFinishedFlags[i]) {
         rivalFinishedFlags[i] = true;
         rivalFinishOrder.push(i);
+      }
+      if (rivalContactCooldown[i] > 0) rivalContactCooldown[i] -= dt;
+      const rp = r.position;
+      const dx = pos.x - rp.x;
+      const dz = pos.z - rp.z;
+      const dist = Math.hypot(dx, dz);
+      if (dist < RIVAL_CONTACT_RADIUS && rivalContactCooldown[i] <= 0) {
+        // Contact: bounce the player away and slow the rival briefly.
+        const nx = dist > 0.01 ? dx / dist : -fwdX;
+        const nz = dist > 0.01 ? dz / dist : -fwdZ;
+        const closing = Math.max(0, -(pVel.x * nx + pVel.z * nz));
+        const strength = clamp(0.35 + closing / 14, 0.35, 1);
+        const push = mass * (1.7 + closing * 0.3);
+        try {
+          car.body.applyImpulse({ x: nx * push, y: 0, z: nz * push }, true);
+        } catch (err) {
+          /* Physics body may be busy. */
+        }
+        r.motion.bump(strength);
+        rivalContactCooldown[i] = RIVAL_CONTACT_COOLDOWN;
+        fx.sparkBurst((pos.x + rp.x) * 0.5, 0.55, (pos.z + rp.z) * 0.5, 6 + Math.round(strength * 8), 0.5 + strength * 0.5);
+        shakeImpulse = Math.min(1.2, shakeImpulse + 0.25 + strength * 0.45);
+        if (audio) audio.collision(strength * 0.75);
+        if (padInput) padInput.rumble(0.25 + strength * 0.4, 70);
+        haptic(16 + strength * 24);
+        if (closing > 6) cancelDrift();
+      } else if (!r.finished && dist > 0.1 && pv.planarSpeed > 15) {
+        // Slipstream: close behind a rival, in line and fast enough.
+        const gapM = r.s - playerMeters;
+        if (gapM > 1.5 && gapM < SLIPSTREAM_RANGE_M && dist < SLIPSTREAM_LANE_M) {
+          const toward = (rp.x - pos.x) * fwdX + (rp.z - pos.z) * fwdZ;
+          if (toward > 0.5) {
+            const kGap = 1 - gapM / SLIPSTREAM_RANGE_M;
+            const kLane = 1 - clamp((dist - 2.2) / (SLIPSTREAM_LANE_M - 2.2), 0, 1);
+            slip = Math.max(slip, clamp(kGap, 0, 1) * kLane);
+          }
+        }
+      }
+    }
+    if (slip > 0.08) {
+      slipstreamActive = true;
+      const boost = mass * SLIPSTREAM_ACCEL * slip * dt;
+      try {
+        car.body.applyImpulse({ x: fwdX * boost, y: 0, z: fwdZ * boost }, true);
+      } catch (err) {
+        /* Physics body may be busy. */
       }
     }
     // When every rival has crossed the line, the player is last: end the race.
@@ -3077,6 +3195,13 @@ function updateHUD(dt) {
       const field = count + 1;
       setText(ui.duelPos, `P${pos}/${field}`);
       ui.duelPos.classList.toggle('is-lead', pos === 1);
+      if (state === 'playing' && lastGridPos > 0 && pos !== lastGridPos) {
+        const gained = pos < lastGridPos;
+        toast(gained ? `POSITION GAINED · P${pos}/${field}` : `POSITION LOST · P${pos}/${field}`, gained ? 'green' : '', 1.2);
+        haptic(gained ? 18 : 10);
+        if (audio) audio.checkpoint(gained ? 0.45 : 0.25);
+      }
+      lastGridPos = pos;
       if (pos > 1) {
         duelGapMeters = Number.isFinite(aheadGap) ? aheadGap : 0;
         setText(ui.duelCopyLabel, 'GAP AHEAD');
@@ -3090,6 +3215,9 @@ function updateHUD(dt) {
       hide(ui.duelChip);
     }
   }
+
+  // Slipstream indicator (Duel and Cup)
+  if (ui.slipChip) ui.slipChip.classList.toggle('is-hidden', !(slipstreamActive && state === 'playing'));
 
   // Free roam goals panel
   if (ui.freeGoals && goals) {
@@ -3288,6 +3416,47 @@ function drawMinimap() {
       ctx.arc(c.x * s + ox, c.z * s + oy, 3.4, 0, Math.PI * 2);
       ctx.fillStyle = 'rgba(170,225,255,0.85)';
       ctx.fill();
+    }
+  }
+
+  // Free Roam objectives (coins, drift zones, speed traps, jobs, photos)
+  if (mode === 'free' && state !== 'finished') {
+    const mapPoint = (x, z) => ({ x: x * s + ox, y: z * s + oy });
+    if (goals && typeof goals.mapMarkers === 'function') {
+      for (const m of goals.mapMarkers()) {
+        const p = mapPoint(m.x, m.z);
+        if (m.kind === 'coin') {
+          ctx.beginPath();
+          ctx.arc(p.x, p.y, 3, 0, Math.PI * 2);
+          ctx.fillStyle = 'rgba(255, 201, 74, 0.95)';
+          ctx.fill();
+        } else if (m.kind === 'zone') {
+          ctx.beginPath();
+          ctx.arc(p.x, p.y, 5, 0, Math.PI * 2);
+          ctx.lineWidth = 2;
+          ctx.strokeStyle = 'rgba(87, 227, 210, 0.9)';
+          ctx.stroke();
+        } else if (m.kind === 'trap') {
+          ctx.save();
+          ctx.translate(p.x, p.y);
+          ctx.rotate(Math.PI / 4);
+          ctx.fillStyle = 'rgba(255, 179, 71, 0.95)';
+          ctx.fillRect(-3.2, -3.2, 6.4, 6.4);
+          ctx.restore();
+        }
+      }
+    }
+    if (tasks && typeof tasks.mapMarkers === 'function') {
+      for (const m of tasks.mapMarkers()) {
+        const p = mapPoint(m.x, m.z);
+        ctx.beginPath();
+        ctx.arc(p.x, p.y, 4.4, 0, Math.PI * 2);
+        ctx.fillStyle = m.kind === 'pickup' ? '#ffd27a' : m.kind === 'drop' ? '#6dffb0' : '#7fd8ff';
+        ctx.fill();
+        ctx.lineWidth = 1.6;
+        ctx.strokeStyle = '#06131f';
+        ctx.stroke();
+      }
     }
   }
 
@@ -3504,7 +3673,7 @@ function refreshCupCards() {
     const nextRound = !unlocked ? 0 : nextIdx >= 0 ? nextIdx : 0;
     card.innerHTML =
       `<div class="cup-head">` +
-        `<div><span class="cup-tag">${cup.tag}</span><h3>${cup.name}</h3></div>` +
+        `<div><span class="cup-tag">${cup.tag} · SKILL ${cupSkill(cup).toUpperCase()}</span><h3>${cup.name}</h3></div>` +
         `<span class="cup-status">${status}</span>` +
       `</div>` +
       `<p class="cup-blurb">${cup.blurb}</p>` +
@@ -3645,6 +3814,9 @@ function wireEvents() {
       startRace('timeAttack');
     }
   });
+  bindClick(ui.btnResultsRetry, () => {
+    if (mode === 'cup' && cupSession) startRace('cup');
+  });
   bindClick(ui.btnResultsFree, () => startRace('free'));
   bindClick(ui.btnResultsMenu, enterMenu);
 
@@ -3672,6 +3844,13 @@ function wireEvents() {
   bindClick(ui.setAmbient, toggleAmbient);
   bindClick(ui.setRadioNext, cycleRadio);
   bindClick(ui.setAutoGas, toggleAutoGas);
+  bindClick(ui.setTouchLeft, () => {
+    settings.touchLeft = !settings.touchLeft;
+    saveSettings();
+    syncSettingsUI();
+    applyTouchMode();
+    toast(settings.touchLeft ? 'LEFT-HANDED CONTROLS' : 'RIGHT-HANDED CONTROLS', '', 1.1);
+  });
   bindClick(ui.setHudSmall, () => setHudSize('small'));
   bindClick(ui.setHudNormal, () => setHudSize('normal'));
   bindClick(ui.setHudLarge, () => setHudSize('large'));

@@ -7,8 +7,9 @@ import { createCarModel } from './carModel.js';
    Rival car — visual + motion for the Duel mode.
 
    The rival is a kinematic car that follows the track centreline (offset to
-   one side of the road). It has no Rapier body and never collides with the
-   player: main.js owns the race flow, HUD and results.
+   one side of the road). It has no Rapier body: main.js detects contacts with
+   the player, pushes the player away and calls motion.bump() on the rival.
+   main.js also owns the race flow, HUD and results.
 
    Conventions (same as the player car / Track):
    - Track poses: Track.poseFromStart(offsetMeters, lateral). `offsetMeters`
@@ -190,6 +191,14 @@ export class RivalMotion {
     this.steer = 0;
     this.curvature = 0;
     this._targetSpeed = 0;
+    this._bumpTimer = 0;
+  }
+
+  /** The player hit this rival: lose a little speed for a short moment. */
+  bump(strength = 1) {
+    const k = clamp(Number.isFinite(strength) ? strength : 1, 0, 1);
+    this.speed = Math.max(0, this.speed * (1 - 0.12 * k));
+    this._bumpTimer = Math.max(this._bumpTimer || 0, 0.2 + 0.5 * k);
   }
 
   _curvatureAt(meters) {
@@ -276,9 +285,13 @@ export class RivalMotion {
     // Smooth target changes so the car does not brake in steps.
     this._targetSpeed = this._targetSpeed <= 0 ? baseTarget : damp(this._targetSpeed, baseTarget, 3.2, dt);
 
-    // Longitudinal response.
+    // Longitudinal response. Just after a hit the rival holds its speed
+    // instead of accelerating again, so a bump costs it a little time.
     const target = this._targetSpeed;
-    if (this.speed < target) {
+    if (this._bumpTimer > 0) {
+      this._bumpTimer -= dt;
+      this.speed = Math.min(this.speed, target);
+    } else if (this.speed < target) {
       const launch = this.speed < 4 ? D.accel * 1.15 : D.accel;
       this.speed = Math.min(target, this.speed + launch * dt);
     } else {

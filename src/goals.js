@@ -838,6 +838,24 @@ export class IslandGoals {
     };
   }
 
+  /** Remaining Free Roam objectives with world positions, for the minimap. */
+  mapMarkers() {
+    const out = [];
+    for (const c of this._coins) {
+      if (!c.collected) out.push({ kind: 'coin', x: c.x, z: c.z });
+    }
+    for (const z of this._zones) {
+      if (z.completed) continue;
+      const p = this.track.poseFromStart((z.s0 + z.s1) * 0.5, 0);
+      out.push({ kind: 'zone', x: p.x, z: p.z });
+    }
+    for (const t of this._traps) {
+      const p = this.track.poseFromStart((t.s0 + t.s1) * 0.5, 0);
+      out.push({ kind: 'trap', x: p.x, z: p.z });
+    }
+    return out;
+  }
+
   getSave() {
     const save = { v: 1, coins: [], drift: {}, traps: {} };
     for (const c of this._coins) if (c.collected) save.coins.push(c.id);

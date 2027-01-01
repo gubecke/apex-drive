@@ -340,6 +340,8 @@
           <span>WRONG WAY</span>
         </div>
 
+        <div id="slip-chip" class="slip-chip is-hidden" aria-hidden="true">SLIPSTREAM</div>
+
         <div id="countdown" class="countdown is-hidden" aria-live="assertive">
           <span id="countdown-label">GET READY</span>
           <strong id="countdown-num">3</strong>
@@ -442,6 +444,10 @@
             <div class="setting-row">
               <div><strong>Auto gas</strong><small>Touch mode: the car drives itself, you steer and brake</small></div>
               <button class="switch" id="set-autogas" type="button" role="switch" aria-checked="true" aria-label="Auto gas"><i></i></button>
+            </div>
+            <div class="setting-row">
+              <div><strong>Left-handed touch</strong><small>Steering pad on the right, pedals on the left</small></div>
+              <button class="switch" id="set-touch-left" type="button" role="switch" aria-checked="false" aria-label="Left-handed touch controls"><i></i></button>
             </div>
             <div class="setting-row">
               <div><strong>Graphics</strong><small>Shadows and render resolution</small></div>
@@ -596,6 +602,7 @@
             <div id="row-bestlap" class="is-hidden"><span>BEST LAP</span><strong id="results-bestlap">00:00.00</strong></div>
           </div>
           <div id="results-sectors" class="results-sectors is-hidden"></div>
+          <div id="results-standings" class="results-standings is-hidden"></div>
           <div class="medal-targets" id="results-targets">
             <span><i class="medal-dot gold"></i>GOLD <b id="results-gold">46.00</b></span>
             <span><i class="medal-dot silver"></i>SILVER <b id="results-silver">52.00</b></span>
@@ -606,6 +613,7 @@
               <span class="btn-copy"><strong id="btn-again-label">RACE AGAIN</strong></span>
               <svg class="btn-arrow" viewBox="0 0 24 24" aria-hidden="true"><path d="m9 5 7 7-7 7" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg>
             </button>
+            <button id="btn-results-retry" class="btn btn-ghost is-hidden" type="button"><span class="btn-copy"><strong>RETRY ROUND</strong></span></button>
             <button id="btn-results-free" class="btn btn-ghost" type="button"><span class="btn-copy"><strong>FREE ROAM</strong></span></button>
             <button id="btn-results-menu" class="btn btn-ghost" type="button"><span class="btn-copy"><strong>GARAGE</strong></span></button>
           </div>

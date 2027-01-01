@@ -223,6 +223,21 @@ export class FreeTasks {
     });
   }
 
+  /** Active job positions (pickup, drop, photos), for the minimap. */
+  mapMarkers() {
+    const out = [];
+    const idx = this.activeDeliveryIndex();
+    if (idx >= 0) {
+      const job = this._deliveries[idx];
+      const p = this.carrying ? job.drop : job.pickup;
+      out.push({ kind: this.carrying ? 'drop' : 'pickup', x: p.x, z: p.z });
+    }
+    for (const p of this._photos) {
+      if (!p.done) out.push({ kind: 'photo', x: p.x, z: p.z });
+    }
+    return out;
+  }
+
   getSave() {
     const save = { v: TASKS_SAVE_VERSION, deliveries: {}, photos: [] };
     for (const d of this._deliveries) {
